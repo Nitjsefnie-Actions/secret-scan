@@ -99,8 +99,8 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
     group = "secrets-${{ github.event_name == 'push' && github.sha || github.ref }}"
     assert workflow['concurrency'] == {'group': group, 'cancel-in-progress': 'true'}
     steps = workflow['jobs']['gitleaks']['steps']
-    assert steps[:2] == [{**steps[0], 'uses': (
-        f"actions/checkout@{_shipped_action_pin('actions/checkout')}")}, {'uses': './'}]
+    checkout = f"actions/checkout@{_shipped_action_pin('actions/checkout')}"
+    assert [steps[0]['uses'], steps[2]] == [checkout, {'uses': './.secret-scan-action'}]
     assert ACTION['runs']['using'] == 'composite'
     steps = ACTION['runs']['steps']
     assert [(step['name'], step['shell']) for step in steps] == [

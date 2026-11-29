@@ -66,7 +66,7 @@ jobs:
         # that destroys the report still fails the job — the gate step
         # cannot read a report that was never written.
         continue-on-error: true
-        run: pyright --outputjson > "$RUNNER_TEMP/pyright-report.json"
+        run: pyright --project pyrightconfig.json --outputjson > "$RUNNER_TEMP/pyright-report.json"
 
       - name: Type-error ratchet
         run: python scripts/ci/type_ratchet.py "$RUNNER_TEMP/pyright-report.json"

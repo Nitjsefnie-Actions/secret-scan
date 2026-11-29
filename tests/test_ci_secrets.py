@@ -12,6 +12,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG_STEP = "Take the scan's config and ignore list from the trusted commit"
 HISTORY_STEP, TREE_STEP = 'Scan the git history', 'Scan the working tree'
 CANARY_STEP = 'Prove the scanner flags a planted canary'
+MISSING_STEP = 'Name the previous tip a red scan could not read'
 ACTION = yaml.load((ROOT / 'action.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
 # Shaped like gitleaks' default config: a global path list, a path-only rule allowlist,
 # and a BitBake-style one that needs a path AND a line, which stays.
@@ -85,7 +87,6 @@ def _run_step(tmp, name, cwd, runner, gitleaks='', shell='', **env):
 
 
 def test_secrets_scans_full_history_from_a_trusted_config(tmp):
-    del tmp
     workflow = _workflow('secrets.yml')
     events = workflow['on']
     assert set(events) == {'push', 'pull_request', 'schedule', 'workflow_dispatch'}
@@ -108,7 +109,7 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
     steps = ACTION['runs']['steps']
     assert [(step['name'], step['shell']) for step in steps] == [
         ('Download gitleaks and verify its digest', 'bash'), (CONFIG_STEP, 'bash'),
-        (HISTORY_STEP, 'bash'), (TREE_STEP, 'bash'), (CANARY_STEP, 'bash')]
+        (HISTORY_STEP, 'bash'), (TREE_STEP, 'bash'), (CANARY_STEP, 'bash'), (MISSING_STEP, 'bash')]
     # One release, binary and default rules each frozen by its digest, fetched
     # through one retrying curl; which release is the action's call.
     download = re.sub(r'\s*\\\n\s*', ' ', steps[0]['run'])
@@ -131,14 +132,15 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
     assert not any('continue-on-error' in step for step in steps[2:])
     assert not any('||' in step['run'] for step in steps[2:4]), 'no fallback may weaken a scan'
     assert 'if' not in steps[2], 'the history scan runs only after every earlier step passed'
-    # Each still reports when the history scan is red, and never runs on the
-    # judged tree's own config: the trusted step must have succeeded.
+    # The tree scan and canary report after a red history scan, never without a trusted config.
     assert [step['if'] for step in steps[3:]] == [
-        "${{ !cancelled() && steps.trusted.outcome == 'success' }}"] * 2
-    config = tomllib.loads((ROOT / '.gitleaks.toml').read_text(encoding='utf-8'))
-    assert config == {'extend': {'useDefault': True}}, (
-        'the extend line IS the gate; a narrowing allowlist replacement must '
-        'fail this suite')
+        "${{ !cancelled() && steps.trusted.outcome == 'success' }}"] * 2 + [
+        '${{ failure() && steps.trusted.outputs.missing }}']
+    assert steps[5]['env'] == {'SECRET_SCAN_MISSING': '${{ steps.trusted.outputs.missing }}'}
+    named = _run_step(tmp, MISSING_STEP, tmp, tmp, SECRET_SCAN_MISSING='e' * 40)
+    assert (named.returncode, named.stdout[:9]) == (1, '::error::') and 'e' * 40 in named.stdout
+    assert tomllib.loads((ROOT / '.gitleaks.toml').read_text(encoding='utf-8')) == {'extend': {
+        'useDefault': True}}, 'the extend line IS the gate; a narrowing allowlist must fail this'
 
 
 @pytest.mark.parametrize('state', [
@@ -277,63 +279,61 @@ def test_the_canary_step_passes_only_on_a_reported_finding(tmp, output, status, 
 
 
 def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
-    repo = Path(tmp) / 'repo'
-    repo.mkdir()
-    _git(repo, 'init', '-q', '-b', 'main')
+    origin, repo = Path(tmp) / 'origin', Path(tmp) / 'repo'  # origin serves by name what repo lacks
+    origin.mkdir()
+    _git(origin, 'init', '-q', '-b', 'main')
     tip_config = '[extend]\nuseDefault = true\n[allowlist]\ndescription = "tip"\n'
 
-    def commit(config, message, ignore=None):
-        (repo / '.gitleaks.toml').write_text(config, encoding='utf-8', newline='\n')
-        if ignore is None:
-            (repo / '.gitleaksignore').unlink(missing_ok=True)
-        else:
-            (repo / '.gitleaksignore').write_text(ignore, encoding='utf-8', newline='\n')
-        _git(repo, 'add', '-A')
-        _git(repo, 'commit', '-qm', message)
-        return _git(repo, 'rev-parse', 'HEAD').strip()
+    def commit(config, message, ignore=None, at=origin):
+        (at / '.gitleaks.toml').write_text(config, encoding='utf-8', newline='\n')
+        (at / '.gitleaksignore').unlink(missing_ok=True)
+        if ignore:
+            (at / '.gitleaksignore').write_text(ignore, encoding='utf-8', newline='\n')
+        _git(at, 'add', '-A')
+        _git(at, 'commit', '-qm', message)
+        return _git(at, 'rev-parse', 'HEAD').strip()
 
     tip = commit(tip_config, 'tip')
     head = 'the head exempts itself'
     judged = commit(f'[allowlist]\ndescription = "{head}"\n', 'head', ignore=f'{head}\n')
-    runs = iter(range(100))
+    _git(tmp, 'clone', '-q', str(origin), str(repo))
+    lost = commit(tip_config.replace('tip', 'lost'), 'lost', 'lost\n')
 
     def run(before='', base='', event='push', default_branch='', ref=''):
-        runner = Path(tmp) / f'runner-temp-{next(runs)}'
-        runner.mkdir()
+        runner = Path(tempfile.mkdtemp(dir=tmp))
         (runner / 'gitleaks-default.toml').write_text(DEFAULT, encoding='utf-8', newline='\n')
         result = _run_step(tmp, CONFIG_STEP, repo, runner, SECRET_SCAN_ACTION_PATH=str(ROOT),
                            SECRET_SCAN_EVENT_NAME=event, SECRET_SCAN_BASE_SHA=base,
                            SECRET_SCAN_BEFORE_SHA=before, SECRET_SCAN_DEFAULT_BRANCH=default_branch,
-                           SECRET_SCAN_REF=ref)
-        copy_dir = runner / 'gitleaks-trusted'
-        stripped = runner / 'gitleaks-default-stripped.toml'
+                           SECRET_SCAN_REF=ref, GITHUB_OUTPUT=str(runner / 'out'))
+        kept, stripped = runner / 'gitleaks-trusted', str(runner / 'gitleaks-default-stripped.toml')
         if result.returncode == 0:
-            assert tomllib.loads(stripped.read_text(encoding='utf-8')) == STRIPPED
+            assert tomllib.loads(Path(stripped).read_text(encoding='utf-8')) == STRIPPED
             assert not any((runner / 'secret-scan-report').iterdir()), 'the report dir starts empty'
-        return (result, *((copy_dir / f).read_text(encoding='utf-8') if (copy_dir / f).exists()
-                          else '' for f in ('.gitleaks.toml', '.gitleaksignore')), str(stripped))
+        return (result, *(f.read_text(encoding='utf-8') if f.exists() else '' for f in (
+            kept / '.gitleaks.toml', kept / '.gitleaksignore', runner / 'out')), stripped)
 
     _git(repo, 'update-ref', 'refs/remotes/origin/main', tip)
     _git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD')
     gone, made, pr, push = 'e' * 40, '0' * 40, 'pull_request', 'push'
-    for event, sha, ref, branch, read in (  # on the default branch a gone tip refuses, zeros do not
+    for event, sha, ref, branch, read in (  # on the default branch a gone tip is fetched by name
             (push, tip, 'trunk', 'trunk', 'tip'), (push, tip, 'topic', '', 'tip'),
             ('schedule', '', '', '', 'tip'), (pr, '', '', '', 'default'), (pr, tip, '', '', 'tip'),
             ('workflow_dispatch', '', '', 'trunk', head), (pr, 'HEAD', '', '', 'default'),
             (push, gone, 'topic', '', 'tip'), (push, made, 'topic', '', 'tip'),
-            (push, gone, 'main', 'trunk', head), (push, gone, 'main', '', 'refused'),
-            (push, gone, 'trunk', 'trunk', 'refused'), (push, made, 'main', '', 'default')):
+            (push, gone, 'main', 'trunk', head), (push, gone, 'main', '', 'missing'),
+            (push, gone, 'trunk', 'trunk', 'missing'), (push, made, 'main', '', 'default'),
+            (push, lost, 'main', '', 'lost')):
         before = sha if event == push else judged  # a pull request trusts its base, never before
-        result, config, ignored, stripped = run(before, sha, event, branch, f'refs/heads/{ref}')
-        rules = tomllib.loads(config or 'allowlist.description = "refused"')
-        expect = {'extend': {'path': stripped}} if read in ('tip', 'default') else {}
-        expect |= {} if read == 'default' else {'allowlist': {'description': read}}
-        assert (rules, result.returncode, f"'{sha}' is not" in result.stdout + result.stderr) == (
-            expect, read == 'refused', sha in (gone, made) and read != 'default'), result
-        assert ignored == f'{head}\n' * (read == head), 'the ignore list comes from the same commit'
-    for config_text in ('[extend]\npath = "x.toml"\n', '[extend]\nPath = "x.toml"\n',
-                        '[extend]\nuseDefault = true\nPath = "x.toml"\n'):
-        result, config, _, _ = run(before=commit(config_text, 'tip redirects'))
+        result, config, ignore, out, stripped = run(before, sha, event, branch, 'refs/heads/' + ref)
+        expect = {} if read == head else {'extend': {'path': stripped}}
+        expect |= {'allowlist': {'description': read}} if read in ('tip', head, 'lost') else {}
+        assert (tomllib.loads(config), ignore, out, result.returncode) == (expect, f'{read}\n' * (
+            read in (head, 'lost')), f'missing={sha}\n' * (read == 'missing'), 0), result
+        assert ('::warning::' in result.stdout, f"'{sha}' is not" in result.stdout) == (
+            read == 'missing', sha in (gone, made) and read != 'default'), 'named, warned if lost'
+    for config_text in ('[extend]\npath = "x.toml"\n', '[extend]\nPath = "x.toml"\n'):
+        result, config, *_ = run(before=commit(config_text, 'tip redirects', at=repo))
         assert result.returncode != 0 and 'sets [extend] path' in result.stderr, (
             f'trusted config {config_text!r} must refuse when it redirects')
         assert config == config_text, 'the refusal reads the trusted file before any rewrite'

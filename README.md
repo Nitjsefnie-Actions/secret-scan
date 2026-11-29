@@ -41,8 +41,11 @@ release's default rules, each checked against its digest, and reads
 against: a pull request's base, a push's previous tip, otherwise the default
 branch's tip. A push whose previous tip is not in the checkout, as after a
 force-push or a push creating a branch, reads the default branch's tip instead;
-to the default branch itself, whose tip is the pushed change, a force-push fails
-naming the missing commit and a push creating it reads no trusted commit. It
+to the default branch itself, whose tip is the pushed change, a force-push
+fetches the missing commit from `origin` by name. When `origin` does not serve
+it, every scan runs with the default rules and no ignore list, a warning names
+the commit, and a finding fails the run with an error naming it; a push creating
+the default branch reads no trusted commit. It
 refuses a config there that sets `[extend] path`. With no
 config there, or one setting `useDefault = true`, it runs the default rules
 without the allowlists that exempt a file by its path alone.

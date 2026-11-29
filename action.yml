@@ -52,9 +52,15 @@ runs:
             trusted="$(git rev-parse --verify --quiet "refs/remotes/origin/$default")" || trusted=
             echo "the push's previous tip '$missing' is not in the checkout: trusting $default's tip '$trusted'"
           elif [ -n "${trusted//0}" ]; then
-            # There its tip is the pushed head, the judged change itself.
-            echo "the push's previous tip '$trusted' is not in the checkout, as after a force-push to $default: no commit to trust" >&2
-            exit 1
+            # There its tip is the pushed head, so the lost tip is fetched by name; never --depth.
+            if git fetch --quiet --no-tags origin "$trusted" && git cat-file -e "$trusted^{commit}"; then
+              [ "$(git rev-parse --is-shallow-repository)" = false ] || {
+                echo "fetching '$trusted' left the checkout shallow" >&2; exit 1; }
+              echo "fetched the push's previous tip '$trusted', which the checkout lacked"
+            else
+              echo "::warning::the push's previous tip '$trusted' is not in the checkout and origin did not serve it: default rules, nothing ignored"
+              echo "missing=$trusted" >> "$GITHUB_OUTPUT"
+            fi
           fi
         fi
         # An empty name would read the index, the judged tree.
@@ -173,3 +179,13 @@ runs:
           echo "the scan flagged no planted canary (exit $rc): the rules detect nothing" >&2
           exit 1
         fi
+
+    - name: Name the previous tip a red scan could not read
+      # A finding under the default rules may be one that tip's ignore list covered.
+      if: ${{ failure() && steps.trusted.outputs.missing }}
+      shell: bash
+      env:
+        SECRET_SCAN_MISSING: ${{ steps.trusted.outputs.missing }}
+      run: |
+        echo "::error::the push's previous tip '$SECRET_SCAN_MISSING' is not in the checkout and origin did not serve it, so the scan ran with the default rules and no ignore list"
+        exit 1

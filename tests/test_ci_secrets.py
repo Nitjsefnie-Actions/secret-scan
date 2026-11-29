@@ -279,7 +279,7 @@ def test_the_canary_step_passes_only_on_a_reported_finding(tmp, output, status, 
 
 
 def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
-    origin, repo = Path(tmp) / 'origin', Path(tmp) / 'repo'  # origin serves by name what repo lacks
+    origin, repo = Path(tmp) / 'origin', Path(tmp) / 'repo'  # origin serves by SHA what repo lacks
     origin.mkdir()
     _git(origin, 'init', '-q', '-b', 'main')
     tip_config = '[extend]\nuseDefault = true\n[allowlist]\ndescription = "tip"\n'
@@ -316,11 +316,11 @@ def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
     _git(repo, 'update-ref', 'refs/remotes/origin/main', tip)
     _git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD')
     gone, made, pr, push = 'e' * 40, '0' * 40, 'pull_request', 'push'
-    for event, sha, ref, branch, read in (  # on the default branch a gone tip is fetched by name
+    for event, sha, ref, branch, read in (  # on the default branch a gone tip is fetched by SHA
             (push, tip, 'trunk', 'trunk', 'tip'), (push, tip, 'topic', '', 'tip'),
             ('schedule', '', '', '', 'tip'), (pr, '', '', '', 'default'), (pr, tip, '', '', 'tip'),
             ('workflow_dispatch', '', '', 'trunk', head), (pr, 'HEAD', '', '', 'default'),
-            (push, gone, 'topic', '', 'tip'), (push, made, 'topic', '', 'tip'),
+            (push, lost, 'topic', '', 'tip'), (push, made, 'topic', '', 'tip'),
             (push, gone, 'main', 'trunk', head), (push, gone, 'main', '', 'missing'),
             (push, gone, 'trunk', 'trunk', 'missing'), (push, made, 'main', '', 'default'),
             (push, lost, 'main', '', 'lost')):
@@ -331,15 +331,15 @@ def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
         assert (tomllib.loads(config), ignore, out, result.returncode) == (expect, f'{read}\n' * (
             read in (head, 'lost')), f'missing={sha}\n' * (read == 'missing'), 0), result
         assert ('::warning::' in result.stdout, f"'{sha}' is not" in result.stdout) == (
-            read == 'missing', sha in (gone, made) and read != 'default'), 'named, warned if lost'
+            read == 'missing', sha in (gone, made, lost) and read not in ('default', 'lost'))
     for config_text in ('[extend]\npath = "x.toml"\n', '[extend]\nPath = "x.toml"\n'):
         result, config, *_ = run(before=commit(config_text, 'tip redirects', at=repo))
         assert result.returncode != 0 and 'sets [extend] path' in result.stderr, (
             f'trusted config {config_text!r} must refuse when it redirects')
         assert config == config_text, 'the refusal reads the trusted file before any rewrite'
     (repo / '.git/shallow').write_text(tip + '\n', encoding='utf-8', newline='\n')
-    for result in (run(before=tip)[0], run(before=gone, ref='refs/heads/main')[0]):
-        assert result.returncode != 0 and 'shallow' in result.stderr, 'a shallow log is a suffix'
+    for result, *_, out, _ in (run(before=tip), run(before=gone, ref='refs/heads/main')):
+        assert result.returncode != 0 and 'shallow' in result.stderr and not out
 
 
 def test_stripping_drops_only_the_allowlists_that_name_a_path_alone(tmp):

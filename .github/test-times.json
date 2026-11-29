@@ -14,7 +14,8 @@
       ],
       "tests/test_ratchet_push.py": [
         46.62,
-        60.87
+        60.87,
+        28.76
       ],
       "tests/test_readme_pin.py": [
         0.01
@@ -129,7 +130,8 @@
       "tests/test_ci_secrets.py": [
         6.68,
         4.44,
-        30.92
+        30.92,
+        46.3
       ],
       "tests/test_conftest.py": [
         13.0,

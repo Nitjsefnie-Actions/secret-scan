@@ -52,7 +52,7 @@ runs:
             trusted="$(git rev-parse --verify --quiet "refs/remotes/origin/$default")" || trusted=
             echo "the push's previous tip '$missing' is not in the checkout: trusting $default's tip '$trusted'"
           elif [ -n "${trusted//0}" ]; then
-            # There its tip is the pushed head, so the lost tip is fetched by name; never --depth.
+            # There its tip is the pushed head, so the lost tip is fetched by SHA; never --depth.
             if git fetch --quiet --no-tags origin "$trusted" && git cat-file -e "$trusted^{commit}"; then
               [ "$(git rev-parse --is-shallow-repository)" = false ] || {
                 echo "fetching '$trusted' left the checkout shallow" >&2; exit 1; }

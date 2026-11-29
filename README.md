@@ -42,7 +42,7 @@ against: a pull request's base, a push's previous tip, otherwise the default
 branch's tip. A push whose previous tip is not in the checkout, as after a
 force-push or a push creating a branch, reads the default branch's tip instead;
 to the default branch itself, whose tip is the pushed change, a force-push
-fetches the missing commit from `origin` by name. When `origin` does not serve
+fetches the missing commit from `origin` by SHA. When `origin` does not serve
 it, every scan runs with the default rules and no ignore list, a warning names
 the commit, and a finding fails the run with an error naming it; a push creating
 the default branch reads no trusted commit. It

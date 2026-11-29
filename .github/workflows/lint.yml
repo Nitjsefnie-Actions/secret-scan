@@ -67,7 +67,7 @@ jobs:
 
       - name: pycodestyle
         # `git ls-files` so the gates measure exactly the tracked Python.
-        run: git ls-files "*.py" | xargs python -m pycodestyle
+        run: git ls-files "*.py" | xargs python -m pycodestyle --config=setup.cfg
 
       - name: pylint
         # Runs even when pycodestyle is red, so one push reports both

@@ -26,14 +26,20 @@ The `require-ci-aggregate` ruleset requires each CI context by name, as
 claim's and pr-gate's do, so `tests.yml` has no aggregate job; no shell file
 is tracked, so there is no shellcheck job.
 
+The `gitleaks` job runs the action from a copy of `action.yml` and the files it
+reads, not through `uses: ./`: freshness reads a `uses: ./` step as reading
+every tracked file, so every commit to `main`, the ratchet records included,
+would fail every open pull request until it rebases. The lint and type jobs
+name `setup.cfg` and `pyrightconfig.json` for the same reader.
+
 Run these from the repository root with the virtual environment active:
 
 ```bash
 python -m pytest -n auto tests/
 python -m ruff check --select E9,F63,F7,F82 .
-git ls-files "*.py" | xargs python -m pycodestyle
+git ls-files "*.py" | xargs python -m pycodestyle --config=setup.cfg
 git ls-files "*.py" | xargs pylint --rcfile=.pylintrc
-pyright --outputjson > /tmp/pyright-report.json
+pyright --project pyrightconfig.json --outputjson > /tmp/pyright-report.json
 python scripts/ci/type_ratchet.py /tmp/pyright-report.json
 actionlint -color .github/workflows/*.yml
 zizmor --no-progress action.yml .github/workflows/

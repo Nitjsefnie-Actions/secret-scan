@@ -317,8 +317,8 @@ def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
     _git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD')
     gone, made, pr, push = 'e' * 40, '0' * 40, 'pull_request', 'push'
     for event, sha, ref, branch, read in (  # on the default branch a gone tip refuses, zeros do not
-            (push, tip, 'trunk', 'trunk', 'tip'), (pr, tip, '', '', 'tip'),
-            ('schedule', '', '', '', 'tip'), (pr, '', '', '', 'default'),
+            (push, tip, 'trunk', 'trunk', 'tip'), (push, tip, 'topic', '', 'tip'),
+            ('schedule', '', '', '', 'tip'), (pr, '', '', '', 'default'), (pr, tip, '', '', 'tip'),
             ('workflow_dispatch', '', '', 'trunk', head), (pr, 'HEAD', '', '', 'default'),
             (push, gone, 'topic', '', 'tip'), (push, made, 'topic', '', 'tip'),
             (push, gone, 'main', 'trunk', head), (push, gone, 'main', '', 'refused'),

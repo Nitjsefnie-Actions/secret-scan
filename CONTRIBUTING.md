@@ -28,9 +28,9 @@ is tracked, so there is no shellcheck job.
 
 The `gitleaks` job runs the action from a copy of `action.yml` and the files it
 reads, not through `uses: ./`: freshness reads a `uses: ./` step as reading
-every tracked file, so every commit to `main`, the ratchet records included,
-would fail every open pull request until it rebases. The lint and type jobs
-name `setup.cfg` and `pyrightconfig.json` for the same reader.
+every tracked file, so a commit to `main` touching any file would fail every
+open pull request until it rebases. The lint and type jobs name `setup.cfg`
+and `pyrightconfig.json` for the same reader.
 
 Run these from the repository root with the virtual environment active:
 

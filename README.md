@@ -39,7 +39,11 @@ config whose rules miss that token fails too. It downloads the binary and that
 release's default rules, each checked against its digest, and reads
 `.gitleaks.toml` and `.gitleaksignore` from the commit the change is judged
 against: a pull request's base, a push's previous tip, otherwise the default
-branch's tip. It refuses a config there that sets `[extend] path`. With no
+branch's tip. A push whose previous tip is not in the checkout, as after a
+force-push or a push creating a branch, reads the default branch's tip instead;
+to the default branch itself, whose tip is the pushed change, a force-push fails
+naming the missing commit and a push creating it reads no trusted commit. It
+refuses a config there that sets `[extend] path`. With no
 config there, or one setting `useDefault = true`, it runs the default rules
 without the allowlists that exempt a file by its path alone.
 

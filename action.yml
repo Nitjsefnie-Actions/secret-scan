@@ -34,12 +34,29 @@ runs:
         SECRET_SCAN_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         SECRET_SCAN_BEFORE_SHA: ${{ github.event.before }}
         SECRET_SCAN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        SECRET_SCAN_REF: ${{ github.ref }}
       run: |
+        # A shallow clone's git log is a suffix of history: the rest would read clean.
+        [ "$(git rev-parse --is-shallow-repository)" = false ] || {
+          echo "the checkout is shallow or no repository: check out with fetch-depth: 0" >&2; exit 1; }
+        default="${SECRET_SCAN_DEFAULT_BRANCH:-main}"
         case "$SECRET_SCAN_EVENT_NAME" in
           pull_request) trusted="$SECRET_SCAN_BASE_SHA" ;;
           push) trusted="$SECRET_SCAN_BEFORE_SHA" ;;
-          *) trusted="$(git rev-parse --verify --quiet "refs/remotes/origin/${SECRET_SCAN_DEFAULT_BRANCH:-main}")" || trusted= ;;
+          *) trusted="$(git rev-parse --verify --quiet "refs/remotes/origin/$default")" || trusted= ;;
         esac
+        # A force-push leaves a tip the checkout lacks; a new branch, all zeros.
+        if [ "$SECRET_SCAN_EVENT_NAME" = push ] && ! git cat-file -e "$trusted^{commit}" 2> /dev/null; then
+          if [ "$SECRET_SCAN_REF" != "refs/heads/$default" ]; then
+            missing="$trusted"
+            trusted="$(git rev-parse --verify --quiet "refs/remotes/origin/$default")" || trusted=
+            echo "the push's previous tip '$missing' is not in the checkout: trusting $default's tip '$trusted'"
+          elif [ -n "${trusted//0}" ]; then
+            # There its tip is the pushed head, the judged change itself.
+            echo "the push's previous tip '$trusted' is not in the checkout, as after a force-push to $default: no commit to trust" >&2
+            exit 1
+          fi
+        fi
         # An empty name would read the index, the judged tree.
         read_trusted() {
           case "$trusted" in '' | *[!0-9a-f]*) return 1 ;; esac
@@ -54,9 +71,6 @@ runs:
         if ! read_trusted .gitleaksignore > "$dir/.gitleaksignore"; then
           echo "no .gitleaksignore at trusted commit '$trusted': nothing ignored"
         fi
-        # A shallow clone's git log is a suffix of history: the rest would read clean.
-        [ "$(git rev-parse --is-shallow-repository)" = false ] || {
-          echo "the checkout is shallow or no repository: check out with fetch-depth: 0" >&2; exit 1; }
         python3 -I "$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_config.py" \
           "$RUNNER_TEMP/gitleaks-default.toml" "$RUNNER_TEMP/gitleaks-default-stripped.toml" \
           "$dir/.gitleaks.toml"

@@ -100,8 +100,8 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
     assert workflow['concurrency'] == {'group': group, 'cancel-in-progress': 'true'}
     steps = workflow['jobs']['gitleaks']['steps']
     checkout = f"actions/checkout@{_shipped_action_pin('actions/checkout')}"
-    shipped = sorted(set(re.findall(r'\$SECRET_SCAN_ACTION_PATH/([\w./-]+)', str(ACTION))))
-    into = '.secret-scan-action'  # every file the action reads from its own path, copied and run
+    shipped = sorted(set(re.findall(r'\$\{?SECRET_SCAN_ACTION_PATH\}?/([\w./-]+)', str(ACTION))))
+    into = '.secret-scan-action'  # the job runs a copy of each file the action reads from its path
     copy = f"mkdir {into}\ntar -c action.yml {' '.join(shipped)} | tar -x -C {into}\n"
     assert [steps[0]['uses'], steps[1]['run'], steps[2]] == [checkout, copy, {'uses': f'./{into}'}]
     assert ACTION['runs']['using'] == 'composite'
@@ -315,9 +315,9 @@ def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
 
     _git(repo, 'update-ref', 'refs/remotes/origin/main', tip)
     _git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD')
-    gone, made, pr, push = 'e' * 40, '0' * 40, 'pull_request', 'push'  # rows read by description
-    for event, sha, ref, branch, read in (
-            (push, judged, 'main', '', head), (pr, tip, '', '', 'tip'),
+    gone, made, pr, push = 'e' * 40, '0' * 40, 'pull_request', 'push'
+    for event, sha, ref, branch, read in (  # on the default branch a gone tip refuses, zeros do not
+            (push, tip, 'trunk', 'trunk', 'tip'), (pr, tip, '', '', 'tip'),
             ('schedule', '', '', '', 'tip'), (pr, '', '', '', 'default'),
             ('workflow_dispatch', '', '', 'trunk', head), (pr, 'HEAD', '', '', 'default'),
             (push, gone, 'topic', '', 'tip'), (push, made, 'topic', '', 'tip'),
@@ -326,10 +326,10 @@ def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
         before = sha if event == push else judged  # a pull request trusts its base, never before
         result, config, ignored, stripped = run(before, sha, event, branch, f'refs/heads/{ref}')
         rules = tomllib.loads(config or 'allowlist.description = "refused"')
-        extend = None if read in (head, 'refused') else {'path': stripped}
-        assert (rules.get('allowlist', {}).get('description', 'default'), rules.get('extend'),
-                result.returncode, f"'{sha}' is not" in result.stdout + result.stderr) == (
-            read, extend, read == 'refused', sha in (gone, made) and read != 'default'), result
+        expect = {'extend': {'path': stripped}} if read in ('tip', 'default') else {}
+        expect |= {} if read == 'default' else {'allowlist': {'description': read}}
+        assert (rules, result.returncode, f"'{sha}' is not" in result.stdout + result.stderr) == (
+            expect, read == 'refused', sha in (gone, made) and read != 'default'), result
         assert ignored == f'{head}\n' * (read == head), 'the ignore list comes from the same commit'
     for config_text in ('[extend]\npath = "x.toml"\n', '[extend]\nPath = "x.toml"\n',
                         '[extend]\nuseDefault = true\nPath = "x.toml"\n'):

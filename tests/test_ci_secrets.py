@@ -122,7 +122,7 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
         "echo 'D  gitleaks-default.toml' | sha256sum -c -"], lines
     assert set(steps[1]['env']) == {
         'SECRET_SCAN_ACTION_PATH', 'SECRET_SCAN_EVENT_NAME', 'SECRET_SCAN_BASE_SHA',
-        'SECRET_SCAN_BEFORE_SHA', 'SECRET_SCAN_DEFAULT_BRANCH'}
+        'SECRET_SCAN_BEFORE_SHA', 'SECRET_SCAN_DEFAULT_BRANCH', 'SECRET_SCAN_REF'}
     assert steps[1]['id'] == 'trusted'
     assert not any('continue-on-error' in step for step in steps[2:])
     assert not any('||' in step['run'] for step in steps[2:4]), 'no fallback may weaken a scan'
@@ -289,47 +289,47 @@ def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
         return _git(repo, 'rev-parse', 'HEAD').strip()
 
     tip = commit(tip_config, 'tip')
-    commit('[allowlist]\ndescription = "the head exempts itself"\n', 'head',
-           ignore='the head exempts itself\n')
+    head = 'the head exempts itself'
+    commit(f'[allowlist]\ndescription = "{head}"\n', 'head', ignore=f'{head}\n')
     runs = iter(range(100))
 
-    def run(before='', base='', event='push', default_branch=''):
+    def run(before='', base='', event='push', default_branch='', ref=''):
         runner = Path(tmp) / f'runner-temp-{next(runs)}'
         runner.mkdir()
         (runner / 'gitleaks-default.toml').write_text(DEFAULT, encoding='utf-8', newline='\n')
         result = _run_step(tmp, CONFIG_STEP, repo, runner, SECRET_SCAN_ACTION_PATH=str(ROOT),
                            SECRET_SCAN_EVENT_NAME=event, SECRET_SCAN_BASE_SHA=base,
-                           SECRET_SCAN_BEFORE_SHA=before, SECRET_SCAN_DEFAULT_BRANCH=default_branch)
+                           SECRET_SCAN_BEFORE_SHA=before, SECRET_SCAN_DEFAULT_BRANCH=default_branch,
+                           SECRET_SCAN_REF=ref)
         copy_dir = runner / 'gitleaks-trusted'
         stripped = runner / 'gitleaks-default-stripped.toml'
         if result.returncode == 0:
             assert tomllib.loads(stripped.read_text(encoding='utf-8')) == STRIPPED
             assert not any((runner / 'secret-scan-report').iterdir()), 'the report dir starts empty'
-        return (result, (copy_dir / '.gitleaks.toml').read_text(encoding='utf-8'),
-                (copy_dir / '.gitleaksignore').read_text(encoding='utf-8'), str(stripped))
+        return (result, *((copy_dir / f).read_text(encoding='utf-8') if (copy_dir / f).exists()
+                          else '' for f in ('.gitleaks.toml', '.gitleaksignore')), str(stripped))
 
     result, config, ignored, stripped = run(before=tip)
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert tomllib.loads(config) == {'extend': {'path': stripped},
-                                     'allowlist': {'description': 'tip'}}, (
-        'a push must read the previous tip, its useDefault now the stripped rules')
-    assert 'exempts itself' not in ignored, (
-        'the judged head\'s .gitleaksignore must never reach the trusted copy')
-    result, config, _, _ = run(base=tip, event='pull_request')
-    assert result.returncode == 0 and 'description = "tip"' in config, (
-        'a pull request must read its base commit')
+    assert result.returncode == 0 and head not in ignored, (result.stdout, result.stderr)
+    assert tomllib.loads(config) == {'extend': {'path': stripped}, 'allowlist': {
+        'description': 'tip'}}, 'a push reads the previous tip, useDefault now the stripped rules'
     _git(repo, 'update-ref', 'refs/remotes/origin/main', tip)
-    result, config, _, _ = run(event='schedule')
-    assert result.returncode == 0 and 'description = "tip"' in config, (
-        'a scheduled scan must read origin/main, not the judged tree')
     _git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD')
-    result, config, _, _ = run(event='workflow_dispatch', default_branch='trunk')
-    assert result.returncode == 0 and 'the head exempts itself' in config, (
-        'a dispatched scan reads the default branch the event names')
-    for named in ({'before': 'not-a-sha'}, {'event': 'pull_request'}):
-        result, config, _, stripped = run(**named)
-        assert result.returncode == 0 and tomllib.loads(config) == {'extend': {'path': stripped}}, (
-            f'{named}: a name that is no commit falls back to the default rules')
+    gone, made, pr, push = 'e' * 40, '0' * 40, 'pull_request', 'push'
+    # Named by its description; a gone tip refuses, a branch's zeros do not, on the default branch.
+    for event, sha, ref, branch, read in (
+            (pr, tip, '', '', 'tip'), ('schedule', '', '', '', 'tip'), (pr, '', '', '', 'default'),
+            ('workflow_dispatch', '', '', 'trunk', head), (pr, 'HEAD', '', '', 'default'),
+            (push, gone, 'topic', '', 'tip'), (push, made, 'topic', '', 'tip'),
+            (push, gone, 'main', 'trunk', head), (push, gone, 'main', '', 'refused'),
+            (push, gone, 'trunk', 'trunk', 'refused'), (push, made, 'main', '', 'default')):
+        result, config, ignored, stripped = run(sha, sha, event, branch, f'refs/heads/{ref}')
+        rules = tomllib.loads(config or 'allowlist.description = "refused"')
+        named = rules.get('allowlist', {}).get('description') or (
+            rules == {'extend': {'path': stripped}} and 'default')
+        assert (named, result.returncode, f"'{sha}' is not" in result.stdout + result.stderr) == (
+            read, read == 'refused', event == push and read != 'default'), result.stderr
+        assert ignored == f'{head}\n' * (read == head), 'the ignore list comes from the same commit'
     for config_text in ('[extend]\npath = "elsewhere.toml"\n',
                         '[extend]\nPath = "elsewhere.toml"\n',
                         '[extend]\nuseDefault = true\nPath = "elsewhere.toml"\n'):
@@ -338,8 +338,8 @@ def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
             f'trusted config {config_text!r} must refuse when it redirects')
         assert config == config_text, 'the refusal reads the trusted file before any rewrite'
     (repo / '.git/shallow').write_text(tip + '\n', encoding='utf-8', newline='\n')
-    result = run(before=tip)[0]
-    assert result.returncode != 0 and 'shallow' in result.stderr, 'a shallow log is a suffix'
+    for result in (run(before=tip)[0], run(before=gone, ref='refs/heads/main')[0]):
+        assert result.returncode != 0 and 'shallow' in result.stderr, 'a shallow log is a suffix'
 
 
 def test_stripping_drops_only_the_allowlists_that_name_a_path_alone(tmp):

@@ -5,7 +5,8 @@
       "tests/test_ci_secrets.py": [
         3.22,
         6.73,
-        8.83
+        8.83,
+        11.45
       ],
       "tests/test_conftest.py": [
         7.24,

@@ -48,7 +48,6 @@
 scripts/*
 !scripts/ci/
 scripts/ci/*
-!scripts/ci/release_dispatch.py
 !scripts/ci/secret_scan_config.py
 !tests/
 tests/*
@@ -59,4 +58,3 @@ tests/*
 !tests/conftest.py
 !tests/test_conftest.py
 !tests/test_ci_secrets.py
-!tests/test_release_dispatch.py

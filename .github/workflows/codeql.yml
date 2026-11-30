@@ -81,8 +81,7 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           # security-extended over the default pack: secret_scan_config.py
-          # parses a consumer's .gitleaks.toml and release_dispatch.py
-          # publishes tags with a write token, so the deeper queries belong
+          # parses a consumer's .gitleaks.toml, so the deeper queries belong
           # in every matrix entry.
           queries: security-extended
       - name: Analyze

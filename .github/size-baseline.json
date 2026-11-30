@@ -1,9 +1,7 @@
 {
   "trees": {
-    "tests/": 2051
+    "tests/": 655
   },
   "schema_version": 1,
-  "baseline": {
-    "tests/test_ratchet_push.py": 515
-  }
+  "baseline": {}
 }

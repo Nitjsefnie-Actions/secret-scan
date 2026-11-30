@@ -43,13 +43,11 @@
 !.github/workflows/audit.yml
 !.github/workflows/secrets.yml
 !.github/workflows/pin-guard.yml
-!.github/workflows/ratchet-push.yml
 !.github/workflows/size-baseline.yml
 !scripts/
 scripts/*
 !scripts/ci/
 scripts/ci/*
-!scripts/ci/type_ratchet.py
 !scripts/ci/release_dispatch.py
 !scripts/ci/secret_scan_config.py
 !tests/
@@ -61,6 +59,4 @@ tests/*
 !tests/conftest.py
 !tests/test_conftest.py
 !tests/test_ci_secrets.py
-!tests/test_type_ratchet.py
 !tests/test_release_dispatch.py
-!tests/test_ratchet_push.py

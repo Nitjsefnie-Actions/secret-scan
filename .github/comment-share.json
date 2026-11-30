@@ -8,8 +8,8 @@
     6614
   ],
   ".github/workflows/codeql.yml": [
-    1858,
-    2771
+    1807,
+    2720
   ],
   ".github/workflows/lint.yml": [
     1464,
@@ -30,14 +30,6 @@
   ".github/workflows/tests.yml": [
     451,
     2556
-  ],
-  ".github/workflows/types.yml": [
-    1247,
-    2911
-  ],
-  "scripts/ci/type_ratchet.py": [
-    1279,
-    4191
   ],
   "tests/_workflows.py": [
     420,

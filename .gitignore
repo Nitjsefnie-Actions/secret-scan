@@ -44,6 +44,7 @@
 !.github/workflows/secrets.yml
 !.github/workflows/pin-guard.yml
 !.github/workflows/size-baseline.yml
+!.github/workflows/readme-pin.yml
 !scripts/
 scripts/*
 !scripts/ci/
@@ -51,9 +52,6 @@ scripts/ci/*
 !scripts/ci/secret_scan_config.py
 !tests/
 tests/*
-!tests/_util.py
-!tests/gate_readme_pin.py
-!tests/test_readme_pin.py
 !tests/_workflows.py
 !tests/conftest.py
 !tests/test_conftest.py

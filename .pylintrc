@@ -6,9 +6,9 @@
 # score line — is that gate's verdict.
 #
 # The list below turns off the style categories (C = convention,
-# R = refactor, I = information) wholesale, then names exactly two
-# error/warning messages to admit anyway, because a real finding forced
-# each one: a tree-wide run with both enabled (pylint 4.1.4, 2026-11-28)
+# R = refactor, I = information) wholesale, then names exactly one
+# error/warning message to admit anyway, because a real finding forced
+# it: a tree-wide run with it enabled (pylint 4.1.4, 2026-11-28)
 # reports nothing else. The E/W categories are never named in an `enable=`
 # afterwards — a later category-level enable re-enables every specific
 # message listed before it — so what stays off stays off. Inheriting a
@@ -23,12 +23,7 @@ init-hook=import sys; sys.path.insert(0, '.')
 # subprocess-run-check — the suites inspect returncode themselves and
 #   print their own failure diagnostics; check=True would raise before
 #   the assertion that explains what actually went wrong.
-#
-# protected-access — the suites reach into module internals
-#   deliberately; that is what lets them exercise a helper without
-#   standing up GitHub's API.
 disable=C,
     R,
     I,
-    subprocess-run-check,
-    protected-access
+    subprocess-run-check

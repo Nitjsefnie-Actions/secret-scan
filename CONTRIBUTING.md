@@ -40,7 +40,6 @@ python -m ruff check --select E9,F63,F7,F82 .
 git ls-files "*.py" | xargs python -m pycodestyle --config=setup.cfg
 git ls-files "*.py" | xargs pylint --rcfile=.pylintrc
 pyright --project pyrightconfig.json --outputjson > /tmp/pyright-report.json
-python scripts/ci/type_ratchet.py /tmp/pyright-report.json
 actionlint -color .github/workflows/*.yml
 zizmor --no-progress action.yml .github/workflows/
 git diff --check
@@ -49,7 +48,11 @@ git diff --check
 pytest runs every `tests/test_*.py` module; `tests/conftest.py` gives each test
 its private `tmp` directory and fails the run on a module that collects no test
 or on any skipped test. Individual suites run the same way, for example
-`python -m pytest tests/test_ci_secrets.py`.
+`python -m pytest tests/test_ci_secrets.py`. To check the pyright report
+against `pyright-baseline.json` as CI does, run the `type_ratchet.py` command
+in the [Local use](https://github.com/Nitjsefnie-Actions/type-ratchet#local-use)
+section of `Nitjsefnie-Actions/type-ratchet`'s README, fetched at the commit
+`types.yml` pins.
 CI runs the same tests and Python lint on Linux, Windows, and macOS across both
 supported Python versions. The separate workflow audit pins actionlint
 (version and checksum in `actionlint.yml`) and zizmor — zizmor's version

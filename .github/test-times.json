@@ -11,7 +11,8 @@
       "tests/test_conftest.py": [
         7.24,
         4.99,
-        3.08
+        3.08,
+        12.22
       ]
     },
     "macos-latest / Python 3.15": {
@@ -34,7 +35,8 @@
         7.32
       ],
       "tests/test_conftest.py": [
-        6.08
+        6.08,
+        9.88
       ]
     },
     "ubuntu-latest / Python 3.15": {
@@ -46,7 +48,8 @@
       "tests/test_conftest.py": [
         7.15,
         5.35,
-        9.37
+        9.37,
+        12.14
       ]
     },
     "windows-latest / Python 3.14": {

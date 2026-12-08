@@ -275,7 +275,8 @@ def test_the_canary_step_passes_only_on_a_reported_finding(tmp, scan, output, st
                        SECRET_SCAN_STUB_OUT=output, SECRET_SCAN_STUB_STATUS=str(status))
     assert (result.returncode == 0) == passes, (result.stdout, result.stderr)
     assert output in result.stdout, 'the scan output is printed whatever the verdict'
-    assert passes or f'(exit {status})' in result.stderr
+    assert passes or f'(exit {status})' in result.stderr and (
+        'binary-marked' in result.stderr) == (scan == 'detect'), 'it names the canary missed'
     assert (Path(tmp) / 'argv.detect').exists() == (passes or scan == 'detect'), (
         'the history canary runs once the tree canary passed')
     trusted = runner / 'gitleaks-trusted'
@@ -299,9 +300,14 @@ def test_the_history_canary_is_a_binary_blob_scanned_as_the_history_step_scans(t
               'cat .git/info/attributes > "$RUNNER_TEMP/attributes"\necho [] > "${@: -1}"\n')
     assert _run_step(tmp, HISTORY_STEP, repo, runner, record).returncode == 0
     (runner / 'secret-scan-report/history.json').unlink()
-    unset = {'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'user.name', 'GIT_CONFIG_VALUE_0': '',
-             'GIT_CONFIG_KEY_1': 'user.email', 'GIT_CONFIG_VALUE_1': ''}  # a runner's identity
-    result = _run_step(tmp, CANARY_STEP, tmp, runner, CANARY_STUB, **unset)
+    (Path(tmp) / 'hooks').mkdir()
+    (Path(tmp) / 'hooks/pre-commit').write_text('exit 1\n', encoding='utf-8', newline='\n')
+    (Path(tmp) / 'hooks/pre-commit').chmod(0o755)  # a runner's identity, signing and hooks:
+    ambient = {'user.name': '', 'user.email': '', 'commit.gpgsign': 'true',
+               'core.hooksPath': str(Path(tmp) / 'hooks')}
+    env = {f'GIT_CONFIG_{kind}_{i}': value for i, pair in enumerate(ambient.items())
+           for kind, value in zip(('KEY', 'VALUE'), pair)} | {'GIT_CONFIG_COUNT': '4'}
+    result = _run_step(tmp, CANARY_STEP, tmp, runner, CANARY_STUB, **env)
     assert result.returncode == 0, (result.stdout, result.stderr)
     canary, history = runner / 'gitleaks-canary-history', (runner / 'history').read_bytes()
     *argv, source = (Path(tmp) / 'argv.detect').read_bytes().splitlines()

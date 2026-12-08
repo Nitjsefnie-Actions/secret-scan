@@ -39,8 +39,9 @@ config whose rules miss that token fails too. It then commits that token,
 after a NUL byte, to a throwaway repository under `$RUNNER_TEMP` in a file
 its `.gitattributes` marks `binary`, scans that history with the history
 scan's flags and attributes but no report, and fails the same way unless it
-is flagged, so a history scan that skips content git calls binary fails too. It downloads the binary and that
-release's default rules, each checked against its digest, and reads
+is flagged, so a history scan that skips content git calls binary fails
+too. It downloads the binary and that release's default rules, each checked
+against its digest, and reads
 `.gitleaks.toml` and `.gitleaksignore` from the commit the change is judged
 against: a pull request's base, a push's previous tip, otherwise the default
 branch's tip. A push whose previous tip is not in the checkout, as after a

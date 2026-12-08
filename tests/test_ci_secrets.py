@@ -251,22 +251,35 @@ def test_a_tree_with_nothing_to_scan_reports_no_findings(tmp):
     assert not [*runner.glob('secret-scan-aside.*')], 'a full put-back leaves nothing aside'
 
 
+# Records each scan; the history scan reads `git log -p` as gitleaks does and finds the token
+# only if it is there. The scan SECRET_SCAN_STUB_SCAN names answers as the test sets instead.
+CANARY_STUB = (
+    '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "argv.$1"\n'
+    'if [ "$1" = dir ]; then cat "${@: -1}/canary.env" > canary; else\n'
+    '  for a; do case $a in --log-opts=*) opts=${a#*=} ;; esac; done\n'
+    '  git -C "${@: -1}" log -p -U0 $opts > log || exit 2; fi\n'
+    'if [ "$1" = "$SECRET_SCAN_STUB_SCAN" ]; then\n'
+    '  printf "$SECRET_SCAN_STUB_OUT"; exit "$SECRET_SCAN_STUB_STATUS"; fi\n'
+    'if [ "$1" = dir ] || grep -q xoxb- log; then echo "RuleID: s"; exit 1; fi\n')
+
+
+@pytest.mark.parametrize('scan', ['dir', 'detect'])
 @pytest.mark.parametrize('output, status, passes', [
     ('RuleID:      slack-bot-token\n', 1, True), ('FTL unable to load gitleaks config\n', 1, False),
-    ('Finding: RuleID: x\n', 1, False), ('RuleID: x\n', 2, False), ('', 0, False)])
-def test_the_canary_step_passes_only_on_a_reported_finding(tmp, output, status, passes):
+    ('Finding: RuleID: x\n', 1, False), ('RuleID: x\n', 2, False), ('', 0, False),
+    ('RuleID: x\n', 0, False)])
+def test_the_canary_step_passes_only_on_a_reported_finding(tmp, scan, output, status, passes):
     runner = Path(tmp) / 'runner-temp'
     runner.mkdir()
-    gitleaks = ('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > argv\n'
-                'cat "${@: -1}/canary.env" > canary\nprintf "$SECRET_SCAN_STUB_OUT"\n'
-                'exit "$SECRET_SCAN_STUB_STATUS"\n')
-    result = _run_step(tmp, CANARY_STEP, tmp, runner, gitleaks, SECRET_SCAN_STUB_OUT=output,
-                       SECRET_SCAN_STUB_STATUS=str(status))
+    result = _run_step(tmp, CANARY_STEP, tmp, runner, CANARY_STUB, SECRET_SCAN_STUB_SCAN=scan,
+                       SECRET_SCAN_STUB_OUT=output, SECRET_SCAN_STUB_STATUS=str(status))
     assert (result.returncode == 0) == passes, (result.stdout, result.stderr)
     assert output in result.stdout, 'the scan output is printed whatever the verdict'
     assert passes or f'(exit {status})' in result.stderr
+    assert (Path(tmp) / 'argv.detect').exists() == (passes or scan == 'detect'), (
+        'the history canary runs once the tree canary passed')
     trusted = runner / 'gitleaks-trusted'
-    argv = (Path(tmp) / 'argv').read_text(encoding='utf-8').splitlines()
+    argv = (Path(tmp) / 'argv.dir').read_text(encoding='utf-8').splitlines()
     assert argv[:5] == ['dir', '--verbose', '--redact', '--ignore-gitleaks-allow', '--config']
     assert Path(argv[5]) == trusted / '.gitleaks.toml' and argv[6] == '--gitleaks-ignore-path'
     assert Path(argv[7]) == trusted and Path(argv[8]) == runner / 'gitleaks-canary', argv
@@ -276,6 +289,33 @@ def test_the_canary_step_passes_only_on_a_reported_finding(tmp, output, status, 
     assert re.fullmatch(r'xoxb-[0-9]{10,13}-[0-9]{10,13}[a-zA-Z0-9-]*\n', canary), canary
     assert canary.strip() not in (ROOT / 'action.yml').read_text(encoding='utf-8'), (
         'a contiguous token in the action would be flagged by its own scan')
+
+
+def test_the_history_canary_is_a_binary_blob_scanned_as_the_history_step_scans(tmp):
+    repo, runner = Path(tmp) / 'repo', Path(tmp) / 'runner-temp'
+    _git(tmp, 'init', '-q', str(repo))
+    (runner / 'secret-scan-report').mkdir(parents=True)
+    record = ('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/history"\n'
+              'cat .git/info/attributes > "$RUNNER_TEMP/attributes"\necho [] > "${@: -1}"\n')
+    assert _run_step(tmp, HISTORY_STEP, repo, runner, record).returncode == 0
+    (runner / 'secret-scan-report/history.json').unlink()
+    unset = {'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'user.name', 'GIT_CONFIG_VALUE_0': '',
+             'GIT_CONFIG_KEY_1': 'user.email', 'GIT_CONFIG_VALUE_1': ''}  # a runner's identity
+    result = _run_step(tmp, CANARY_STEP, tmp, runner, CANARY_STUB, **unset)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    canary, history = runner / 'gitleaks-canary-history', (runner / 'history').read_bytes()
+    *argv, source = (Path(tmp) / 'argv.detect').read_bytes().splitlines()
+    assert argv == [*history.splitlines()[:-4], b'--source'] and Path(source.decode()) == canary, (
+        "the history step's flags but its report's, so the two cannot drift")
+    assert (canary / '.git/info/attributes').read_bytes() == (runner / 'attributes').read_bytes()
+    assert not any((runner / 'secret-scan-report').iterdir()), 'the reports hold real findings only'
+    token = (Path(tmp) / 'canary').read_bytes()  # the tree canary's
+    assert _git(canary, 'show', 'HEAD:.gitattributes') == 'payload.txt binary\n'
+    assert subprocess.run(['git', '-C', str(canary), 'show', 'HEAD:payload.txt'], check=True,
+                          capture_output=True).stdout == b'\0\n' + token
+    assert token.strip() in (Path(tmp) / 'log').read_bytes(), 'the scan reads the blob as text'
+    (canary / '.git/info/attributes').unlink()
+    assert 'Binary files' in _git(canary, 'log', '-p'), 'git reads the blob as binary unforced'
 
 
 def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):

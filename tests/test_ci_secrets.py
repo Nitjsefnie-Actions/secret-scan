@@ -276,7 +276,7 @@ def test_the_canary_step_passes_only_on_a_reported_finding(tmp, scan, output, st
     assert (result.returncode == 0) == passes, (result.stdout, result.stderr)
     assert output in result.stdout, 'the scan output is printed whatever the verdict'
     assert passes or f'(exit {status})' in result.stderr and (
-        'binary-marked' in result.stderr) == (scan == 'detect'), 'it names the canary missed'
+        'binary-marked' if scan == 'detect' else 'planted canary') in result.stderr
     assert (Path(tmp) / 'argv.detect').exists() == (passes or scan == 'detect'), (
         'the history canary runs once the tree canary passed')
     trusted = runner / 'gitleaks-trusted'
@@ -301,8 +301,9 @@ def test_the_history_canary_is_a_binary_blob_scanned_as_the_history_step_scans(t
     assert _run_step(tmp, HISTORY_STEP, repo, runner, record).returncode == 0
     (runner / 'secret-scan-report/history.json').unlink()
     (Path(tmp) / 'hooks').mkdir()
-    (Path(tmp) / 'hooks/pre-commit').write_text('exit 1\n', encoding='utf-8', newline='\n')
-    (Path(tmp) / 'hooks/pre-commit').chmod(0o755)  # a runner's identity, signing and hooks:
+    hook = Path(tmp) / 'hooks/prepare-commit-msg'  # one --no-verify does not skip
+    hook.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8', newline='\n')
+    hook.chmod(0o755)  # a runner's identity, signing and hooks:
     ambient = {'user.name': '', 'user.email': '', 'commit.gpgsign': 'true',
                'core.hooksPath': str(Path(tmp) / 'hooks')}
     env = {f'GIT_CONFIG_{kind}_{i}': value for i, pair in enumerate(ambient.items())

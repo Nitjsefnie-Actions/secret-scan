@@ -189,7 +189,7 @@ runs:
         printf '\0\n%s\n' "$token" > "$repo/payload.txt"
         git -C "$repo" add .gitattributes payload.txt
         git -C "$repo" -c user.name=secret-scan -c user.email=secret-scan@invalid \
-          -c commit.gpgsign=false commit --no-verify -qm canary
+          -c commit.gpgsign=false -c core.hooksPath="$repo/.git/no-hooks" commit -qm canary
         echo '* diff' > "$repo/.git/info/attributes"
         require_finding 'canary in a binary-marked commit' 'the history scan skips binary content' detect \
           --log-opts='--full-history --all --diff-filter=uxdb --diff-merges=first-parent' \

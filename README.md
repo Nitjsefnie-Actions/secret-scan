@@ -35,7 +35,11 @@ after a red scan, and `path: ${{ runner.temp }}/secret-scan-report`. Secrets
 are redacted there, but a history finding names its commit's author, email and
 message. It then scans a Slack bot token it assembles at run time under that
 config and fails unless the scan exits 1 with a `RuleID:` finding line, so a
-config whose rules miss that token fails too. It downloads the binary and that
+config whose rules miss that token fails too. It then commits that token,
+after a NUL byte, to a throwaway repository under `$RUNNER_TEMP` in a file
+its `.gitattributes` marks `binary`, scans that history with the history
+scan's flags and attributes but no report, and fails the same way unless it
+is flagged, so a history scan that skips content git calls binary fails too. It downloads the binary and that
 release's default rules, each checked against its digest, and reads
 `.gitleaks.toml` and `.gitleaksignore` from the commit the change is judged
 against: a pull request's base, a push's previous tip, otherwise the default

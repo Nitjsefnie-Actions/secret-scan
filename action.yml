@@ -167,18 +167,32 @@ runs:
       if: ${{ !cancelled() && steps.trusted.outcome == 'success' }}
       shell: bash
       run: |
+        flags() {
+          if out="$("$RUNNER_TEMP/gitleaks" "$3" --verbose --redact --ignore-gitleaks-allow \
+            --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
+            --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" "${@:4}" 2>&1)"; then rc=0; else rc=$?; fi
+          printf '%s\n' "$out"
+          if [ "$rc" -ne 1 ] || ! grep -q '^RuleID:' <<< "$out"; then
+            echo "the scan flagged no $1 (exit $rc): $2" >&2
+            exit 1
+          fi
+        }
+        token="$(printf 'xox%s-%s-%s-%s' b 248965712390 163184295512 SxqzwmAbCdEfGhIjKlMnOpQr)"
         canary="$RUNNER_TEMP/gitleaks-canary"
         mkdir "$canary"
-        printf 'xox%s-%s-%s-%s\n' b 248965712390 163184295512 SxqzwmAbCdEfGhIjKlMnOpQr \
-          > "$canary/canary.env"
-        if out="$("$RUNNER_TEMP/gitleaks" dir --verbose --redact --ignore-gitleaks-allow \
-          --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
-          --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" "$canary" 2>&1)"; then rc=0; else rc=$?; fi
-        printf '%s\n' "$out"
-        if [ "$rc" -ne 1 ] || ! grep -q '^RuleID:' <<< "$out"; then
-          echo "the scan flagged no planted canary (exit $rc): the rules detect nothing" >&2
-          exit 1
-        fi
+        printf '%s\n' "$token" > "$canary/canary.env"
+        flags 'planted canary' 'the rules detect nothing' dir "$canary"
+        # Committed where git reads it as binary, scanned as the history step scans but unreported.
+        repo="$RUNNER_TEMP/gitleaks-canary-history"
+        git init -q "$repo"
+        echo 'payload.txt binary' > "$repo/.gitattributes"
+        printf '\0\n%s\n' "$token" > "$repo/payload.txt"
+        git -C "$repo" add .gitattributes payload.txt
+        git -C "$repo" -c user.name=secret-scan -c user.email=secret-scan@invalid commit -qm canary
+        echo '* diff' > "$repo/.git/info/attributes"
+        flags 'canary in a binary-marked commit' 'the history scan skips binary content' detect \
+          --log-opts='--full-history --all --diff-filter=uxdb --diff-merges=first-parent' \
+          --source "$repo"
 
     - name: Name the previous tip a red scan could not read
       # A finding under the default rules may be one that tip's ignore list covered.

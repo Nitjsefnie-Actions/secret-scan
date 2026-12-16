@@ -138,7 +138,9 @@ runs:
           export "GIT_CONFIG_KEY_$n=diff.secret-scan-utf16.textconv" \
             "GIT_CONFIG_VALUE_$n=$textconv" "GIT_CONFIG_COUNT=$((n + 1))"
           utf16="$RUNNER_TEMP/secret-scan-utf16-history.json"
-          if scan "$utf16"; then decoded=0; else decoded=$?; fi
+          # With no index, git hands the driver the blob, never a checked-out copy it converted.
+          if GIT_INDEX_FILE="$RUNNER_TEMP/secret-scan-no-index" scan "$utf16"; then decoded=0
+          else decoded=$?; fi
           python3 -I -c 'import json, sys
         found = [f for p in sys.argv[1:] for f in json.load(open(p, encoding="utf-8"))]
         json.dump(found, open(sys.argv[1], "w", encoding="utf-8"), indent=1)' "$report" "$utf16"
@@ -255,8 +257,8 @@ runs:
         n="${GIT_CONFIG_COUNT:-0}"
         export "GIT_CONFIG_KEY_$n=diff.secret-scan-utf16.textconv" \
           "GIT_CONFIG_VALUE_$n=$textconv" "GIT_CONFIG_COUNT=$((n + 1))"
-        require_finding 'UTF-16 canary in a commit' 'the history scan reads no UTF-16 text' detect \
-          --log-opts="${opts[*]}" --source "$repo"
+        GIT_INDEX_FILE="$RUNNER_TEMP/secret-scan-no-index" require_finding 'UTF-16 canary in a commit' \
+          'the history scan reads no UTF-16 text' detect --log-opts="${opts[*]}" --source "$repo"
         # A history git cannot read, as the history step scans it: gitleaks must log git's error.
         lost="$RUNNER_TEMP/gitleaks-canary-unreadable"
         git init -q "$lost"

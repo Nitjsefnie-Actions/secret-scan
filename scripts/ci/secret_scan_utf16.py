@@ -16,6 +16,7 @@ DRIVER = 'secret-scan-utf16'
 
 
 def decoded(data):
+    data = data.replace(b'\r\n', b'\n')  # undo a checkout's CR before each LF byte
     if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
         return data.decode('utf-16', 'replace')
     # No byte-order mark: ASCII in UTF-16 puts its NULs on one side of each pair.
@@ -84,14 +85,19 @@ def history(attributes, *log_options):
     paths = sorted({path for blob in _utf16_blobs(sorted(added)) for path in added[blob]})
     if not paths:
         return
-    Path(attributes).write_bytes(b''.join([b'* -diff\n'] + [
-        _pattern(path) + b' diff=' + DRIVER.encode() + b'\n' for path in paths]))
+    # The driver gets the blob as stored: no judged attribute converts it first.
+    want = {b'diff': DRIVER.encode()} | dict.fromkeys(
+        [b'text', b'working-tree-encoding', b'filter', b'ident'], b'unset')
+    Path(attributes).write_bytes(b''.join([b'* -diff\n'] + [_pattern(path) + b' ' + b' '.join(
+        b'-' + key for key in list(want)[1:]) + b' diff=' + DRIVER.encode() + b'\n'
+        for path in paths]))
     # A pattern missing its path would hide that path's text.
-    check = subprocess.run(['git', 'check-attr', '-z', '--stdin', 'diff'], check=True,
-                           input=b''.join(path + b'\0' for path in paths),
+    check = subprocess.run(['git', 'check-attr', '-z', '--stdin', *map(bytes.decode, want)],
+                           check=True, input=b''.join(path + b'\0' for path in paths),
                            stdout=subprocess.PIPE).stdout.split(b'\0')
-    missed = [path for path, value in zip(check[0::3], check[2::3]) if value != DRIVER.encode()]
-    if missed or len(check) != 3 * len(paths) + 1:
+    missed = {path for path, key, value in zip(check[0::3], check[1::3], check[2::3])
+              if want[key] != value}
+    if missed or len(check) != 3 * len(want) * len(paths) + 1:
         raise SystemExit(f'no textconv driver reaches {missed or "every path"}')
     print(shlex.join([sys.executable, '-I', os.path.abspath(__file__), 'textconv']))
 

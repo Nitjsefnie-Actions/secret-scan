@@ -320,18 +320,21 @@ NEEDLE_STUB = (
 
 @pytest.mark.parametrize('codec, bom', [  # past a mark, U+0100 puts NULs on both sides
     ('utf-16-le', ''), ('utf-16-be', ''), ('utf-16-le', '\ufeff' + '\u0100' * 9),
-    ('utf-16-be', '\ufeff' + '\u0100' * 9), ('lost', '')])
+    ('utf-16-be', '\ufeff' + '\u0100' * 9), ('utf-16-le', None)])
 @pytest.mark.parametrize('step, report', [(HISTORY_STEP, 'history'), (TREE_STEP, 'tree')])
 def test_a_scan_reads_utf16_and_fails_on_a_history_it_cannot_read(tmp, step, report, codec, bom):
     repo, runner = Path(tmp) / 'repo', Path(tmp) / 'runner-temp'
     _git(tmp, 'init', '-q', '-b', 'main', str(repo))
     (runner / 'secret-scan-report').mkdir(parents=True)
-    found, name = codec != 'lost', '[x] #!.txt'  # globbing and comment characters, literally
-    text = f'{bom}key = needle\n' if found else 'x\n'
-    (repo / name).write_bytes(text.encode(codec.replace('lost', 'utf-16-le')))
+    found, name = bom is not None, '[x] #!.txt'  # globbing and comment characters, literally
+    (repo / '.gitattributes').write_text('* text eol=crlf\n')  # a CR before each LF byte
+    (repo / name).write_bytes(f'{bom or ""}x\nkey = {"needle" * found}\n'.encode(codec))
     _git(repo, 'add', '-A')
     _git(repo, 'update-index', '--add', '--cacheinfo', f'160000,{"2" * 40},module')
     _git(repo, 'commit', '-qm', 'add')
+    (repo / name).unlink()
+    _git(repo, 'checkout', '--', name)  # converted as a checkout converts it
+    (repo / '.gitattributes').write_text('* working-tree-encoding=UTF-16LE\n')  # git log's too
     lost = '' if found else f'fatal: unable to read {"1" * 40}'  # as a partial clone can fail
     result = _run_step(tmp, step, repo, runner, NEEDLE_STUB, SECRET_SCAN_STUB_LOST=lost)
     assert result.returncode == (found or step == HISTORY_STEP), result.stderr

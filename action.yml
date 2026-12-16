@@ -112,11 +112,21 @@ runs:
         # diff forces a NUL-bearing blob's content into git log -p; unset or -diff hides it.
         echo '* diff' > .git/info/attributes
         opts=(--full-history --all --diff-filter=uxdb --diff-merges=first-parent)
+        log="$RUNNER_TEMP/secret-scan-history.log"
         scan() {
-          "$RUNNER_TEMP/gitleaks" detect --verbose --redact --ignore-gitleaks-allow \
+          if "$RUNNER_TEMP/gitleaks" detect --verbose --redact --ignore-gitleaks-allow \
             --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
             --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
-            --log-opts="${opts[*]}" --report-format json --report-path "$1"
+            --log-opts="${opts[*]}" --report-format json --report-path "$1" 2> "$log"
+          then rc=0; else rc=$?; fi
+          cat "$log" >&2
+          # gitleaks logs a git log that failed and reports the history it never read as clean.
+          if grep -q '\[git\] ' "$log"; then
+            echo "git could not read the whole history, so the scan is incomplete:" >&2
+            grep '\[git\] ' "$log" >&2
+            rc=1
+          fi
+          return "$rc"
         }
         report="$RUNNER_TEMP/secret-scan-report/history.json"
         if scan "$report"; then status=0; else status=$?; fi
@@ -247,6 +257,21 @@ runs:
           "GIT_CONFIG_VALUE_$n=$textconv" "GIT_CONFIG_COUNT=$((n + 1))"
         require_finding 'UTF-16 canary in a commit' 'the history scan reads no UTF-16 text' detect \
           --log-opts="${opts[*]}" --source "$repo"
+        # A history git cannot read, as the history step scans it: gitleaks must log git's error.
+        lost="$RUNNER_TEMP/gitleaks-canary-unreadable"
+        git init -q "$lost"
+        tree="$(printf '100644 blob %040d\tx\n' 1 | git -C "$lost" mktree --missing)"
+        git -C "$lost" update-ref refs/heads/main "$(git -C "$lost" -c user.name=secret-scan \
+          -c user.email=secret-scan@invalid -c commit.gpgsign=false commit-tree -m canary "$tree")"
+        if out="$("$RUNNER_TEMP/gitleaks" detect --verbose --redact --ignore-gitleaks-allow \
+          --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
+          --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
+          --log-opts="${opts[*]}" --source "$lost" 2>&1)"; then rc=0; else rc=$?; fi
+        printf '%s\n' "$out"
+        if ! grep -q '\[git\] ' <<< "$out"; then
+          echo "the scan logged no git error (exit $rc): the history step cannot tell an unread history" >&2
+          exit 1
+        fi
 
     - name: Name the previous tip a red scan could not read
       # A finding under the default rules may be one that tip's ignore list covered.

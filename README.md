@@ -23,7 +23,11 @@ mutable branch or tag.
 
 `Nitjsefnie-Actions/secret-scan` runs gitleaks 8.30.1 on a Linux x64 runner
 over the whole git history, so it needs a full-history checkout, and over the
-checked-out working tree, every top-level entry but `.git`. Both scans use the
+checked-out working tree, every top-level entry but `.git`. No rule matches the
+raw bytes of UTF-16 text, so each scan runs again over the UTF-16 content it
+finds, little- or big-endian, with or without a byte-order mark, decoded to
+UTF-8: the history scan over the commits adding it, at their paths, and the tree
+scan over decoded copies, at theirs. Both scans use the
 same config and ignore list, the tree scan reports even when the history scan
 has findings, and a finding in either fails the action; either way it puts back
 the checkout files it moves aside, so later steps see the tree it found, and one
@@ -40,8 +44,9 @@ after a NUL byte, to a throwaway repository under `$RUNNER_TEMP` in a file
 its `.gitattributes` marks `binary`, scans that history with the history
 scan's flags and attributes but no report, and fails the same way unless it
 is flagged, so a history scan that skips content git calls binary fails
-too. It downloads the binary and that release's default rules, each checked
-against its digest, and reads
+too. It writes that token as UTF-16 too, to a file and to a commit, and fails
+the same way unless each decoded scan flags it. It downloads the binary and
+that release's default rules, each checked against its digest, and reads
 `.gitleaks.toml` and `.gitleaksignore` from the commit the change is judged
 against: a pull request's base, a push's previous tip, otherwise the default
 branch's tip. A push whose previous tip is not in the checkout, as after a

@@ -82,8 +82,10 @@ runs:
           "$dir/.gitleaks.toml"
 
     - name: Scan the git history
-      # Bare: this step's exit status IS the gate. --redact masks what --verbose names.
+      # Its exit status IS the gate. --redact masks what --verbose names.
       shell: bash
+      env:
+        SECRET_SCAN_ACTION_PATH: ${{ github.action_path }}
       run: |
         aside="$(mktemp -d "$RUNNER_TEMP/secret-scan-aside.XXXXXX")" cleared=() slots=()
         # A rename moves a link, never its target; a recorded path then holds only this step's.
@@ -93,6 +95,7 @@ runs:
           cleared+=("$1") slots+=("$slot")
         }
         # A path that cannot go back fails the step, even after a clean scan.
+        # shellcheck disable=SC2329
         put_back() {
           status=$? failed=
           for i in "${!cleared[@]}"; do
@@ -108,17 +111,38 @@ runs:
         set_aside .git/info/attributes
         # diff forces a NUL-bearing blob's content into git log -p; unset or -diff hides it.
         echo '* diff' > .git/info/attributes
-        "$RUNNER_TEMP/gitleaks" detect --verbose --redact --ignore-gitleaks-allow \
-          --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
-          --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
-          --log-opts='--full-history --all --diff-filter=uxdb --diff-merges=first-parent' \
-          --report-format json --report-path "$RUNNER_TEMP/secret-scan-report/history.json"
+        opts=(--full-history --all --diff-filter=uxdb --diff-merges=first-parent)
+        scan() {
+          "$RUNNER_TEMP/gitleaks" detect --verbose --redact --ignore-gitleaks-allow \
+            --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
+            --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
+            --log-opts="${opts[*]}" --report-format json --report-path "$1"
+        }
+        report="$RUNNER_TEMP/secret-scan-report/history.json"
+        if scan "$report"; then status=0; else status=$?; fi
+        # No rule matches UTF-16's raw bytes: the paths holding it are scanned again, decoded.
+        textconv="$(python3 -I "$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_utf16.py" \
+          history .git/info/attributes "${opts[@]}")"
+        if [ -n "$textconv" ]; then
+          n="${GIT_CONFIG_COUNT:-0}"
+          export "GIT_CONFIG_KEY_$n=diff.secret-scan-utf16.textconv" \
+            "GIT_CONFIG_VALUE_$n=$textconv" "GIT_CONFIG_COUNT=$((n + 1))"
+          utf16="$RUNNER_TEMP/secret-scan-utf16-history.json"
+          if scan "$utf16"; then decoded=0; else decoded=$?; fi
+          python3 -I -c 'import json, sys
+        found = [f for p in sys.argv[1:] for f in json.load(open(p, encoding="utf-8"))]
+        json.dump(found, open(sys.argv[1], "w", encoding="utf-8"), indent=1)' "$report" "$utf16"
+          if [ "$status" -eq 0 ]; then status=$decoded; fi
+        fi
+        exit "$status"
 
     - name: Scan the working tree
       # Reported even when the history scan is red, never without the trusted config.
       # Not .git: actions/checkout before v6 persists its token there.
       if: ${{ !cancelled() && steps.trusted.outcome == 'success' }}
       shell: bash
+      env:
+        SECRET_SCAN_ACTION_PATH: ${{ github.action_path }}
       run: |
         aside="$(mktemp -d "$RUNNER_TEMP/secret-scan-aside.XXXXXX")" cleared=() slots=()
         # The history scan's set-aside and put-back.
@@ -145,16 +169,24 @@ runs:
         parts="$RUNNER_TEMP/gitleaks-tree-reports"
         mkdir "$parts"
         found=0 n=0
-        for entry in *; do
-          # gitleaks reads <source>/.gitleaksignore too; a link could lead outside.
-          [ -L "$entry" ] && continue
-          if [ -d "$entry" ]; then set_aside "$entry/.gitleaksignore"; fi
-          n=$((n + 1))
-          if ! "$RUNNER_TEMP/gitleaks" dir --verbose --redact --ignore-gitleaks-allow \
-            --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
-            --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
-            --report-format json --report-path "$parts/$n.json" -- "$entry"; then found=1; fi
-        done
+        scan_entries() {
+          for entry in *; do
+            # gitleaks reads <source>/.gitleaksignore too; a link could lead outside.
+            [ -L "$entry" ] && continue
+            if [ -d "$entry" ]; then set_aside "$entry/.gitleaksignore"; fi
+            n=$((n + 1))
+            if ! "$RUNNER_TEMP/gitleaks" dir --verbose --redact --ignore-gitleaks-allow \
+              --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
+              --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
+              --report-format json --report-path "$parts/$1$n.json" -- "$entry"; then found=1; fi
+          done
+        }
+        scan_entries ''
+        # No rule matches UTF-16's raw bytes: its files are scanned again, decoded, at their
+        # own paths in a mirror, once every judged ignore list is aside.
+        mirror="$RUNNER_TEMP/secret-scan-utf16-tree"
+        python3 -I "$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_utf16.py" tree . "$mirror"
+        if ! (cd "$mirror" && scan_entries utf16- && exit "$found"); then found=1; fi
         python3 -I -c 'import json, sys
         json.dump([f for p in sys.argv[2:] for f in json.load(open(p, encoding="utf-8"))],
                   open(sys.argv[1], "w", encoding="utf-8"), indent=1)' \
@@ -166,6 +198,8 @@ runs:
       # assembled here so no file holds it; a fatal error exits 1 too, hence RuleID.
       if: ${{ !cancelled() && steps.trusted.outcome == 'success' }}
       shell: bash
+      env:
+        SECRET_SCAN_ACTION_PATH: ${{ github.action_path }}
       run: |
         require_finding() {
           if out="$("$RUNNER_TEMP/gitleaks" "$3" --verbose --redact --ignore-gitleaks-allow \
@@ -182,18 +216,37 @@ runs:
         mkdir "$canary"
         printf '%s\n' "$token" > "$canary/canary.env"
         require_finding 'planted canary' 'the rules detect nothing' dir "$canary"
-        # Committed where git reads it as binary, scanned as the history step scans but unreported.
+        # As UTF-16 text, decoded as the tree step decodes it.
+        utf16="$RUNNER_TEMP/gitleaks-canary-utf16"
+        mkdir "$utf16"
+        printf '%s\n' "$token" | iconv -f UTF-8 -t UTF-16LE > "$utf16/canary.env"
+        decode="$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_utf16.py"
+        python3 -I "$decode" tree "$utf16" "$utf16-decoded"
+        require_finding 'UTF-16 canary' 'the tree scan reads no UTF-16 text' dir "$utf16-decoded"
+        # Committed where git reads it as binary, and as UTF-16 text, each scanned as the
+        # history step scans it but unreported.
         repo="$RUNNER_TEMP/gitleaks-canary-history"
         git init -q "$repo"
         echo 'payload.txt binary' > "$repo/.gitattributes"
         printf '\0\n%s\n' "$token" > "$repo/payload.txt"
-        git -C "$repo" add .gitattributes payload.txt
+        cp "$utf16/canary.env" "$repo/utf16.txt"
+        git -C "$repo" add .gitattributes payload.txt utf16.txt
         git -C "$repo" -c user.name=secret-scan -c user.email=secret-scan@invalid \
           -c commit.gpgsign=false -c core.hooksPath="$repo/.git/no-hooks" commit -qm canary
         echo '* diff' > "$repo/.git/info/attributes"
+        opts=(--full-history --all --diff-filter=uxdb --diff-merges=first-parent)
         require_finding 'canary in a binary-marked commit' 'the history scan skips binary content' detect \
-          --log-opts='--full-history --all --diff-filter=uxdb --diff-merges=first-parent' \
-          --source "$repo"
+          --log-opts="${opts[*]}" --source "$repo"
+        textconv="$(cd "$repo" && python3 -I "$decode" history .git/info/attributes "${opts[@]}")"
+        if [ -z "$textconv" ]; then
+          echo "the history scan finds no UTF-16 blob in the canary commit" >&2
+          exit 1
+        fi
+        n="${GIT_CONFIG_COUNT:-0}"
+        export "GIT_CONFIG_KEY_$n=diff.secret-scan-utf16.textconv" \
+          "GIT_CONFIG_VALUE_$n=$textconv" "GIT_CONFIG_COUNT=$((n + 1))"
+        require_finding 'UTF-16 canary in a commit' 'the history scan reads no UTF-16 text' detect \
+          --log-opts="${opts[*]}" --source "$repo"
 
     - name: Name the previous tip a red scan could not read
       # A finding under the default rules may be one that tip's ignore list covered.

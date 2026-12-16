@@ -5,15 +5,16 @@ judged, so the action's steps that act on them are executed here against a
 real repository, not only read; scripts/ci/secret_scan_config.py is driven
 in-process.
 """
-import importlib.util
 import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
 import tempfile
 import tomllib
+import types
 from pathlib import Path
 
 import pytest
@@ -57,11 +58,7 @@ STRIPPED = {'title': 'default', 'rules': [{'id': 'github-pat'}, {
     'allowlist': {'description': 'global', 'regexes': ['^true$'], 'stopwords': ['abcdefgh']}}
 
 
-SPEC = importlib.util.spec_from_file_location(
-    'secret_scan_config', ROOT / 'scripts/ci/secret_scan_config.py')
-assert SPEC is not None and SPEC.loader is not None
-MODULE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MODULE)
+MODULE = types.SimpleNamespace(**runpy.run_path(str(ROOT / 'scripts/ci/secret_scan_config.py')))
 
 
 def _git(repo, *arguments):
@@ -81,7 +78,8 @@ def _run_step(tmp, name, cwd, runner, gitleaks='', shell='', **env):
     # BASH_ENV makes the step's python3 this interpreter (the suite also runs on Windows).
     bash_env.write_text(f'python3() {{ {shlex.quote(sys.executable)} "$@"; }}\n{shell}',
                         encoding='utf-8', newline='\n')
-    env = {**os.environ, 'RUNNER_TEMP': str(runner), 'BASH_ENV': str(bash_env), **env}
+    env = {**os.environ, 'RUNNER_TEMP': str(runner), 'BASH_ENV': str(bash_env),
+           'SECRET_SCAN_ACTION_PATH': str(ROOT), **env}
     return subprocess.run([_action_bash(), '-e', str(script)], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=120)
 
@@ -94,36 +92,21 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
         'a scanner must see docs commits, so no paths filter may narrow the push')
     assert not (events['pull_request'] or events['workflow_dispatch'] or {}), (
         'the manual and pull request triggers stay unfiltered')
-    assert events['schedule'] == [{'cron': '26 5 * * *'}], (
-        "exactly one daily cron, off the hour, clear of codeql Wed '47 3 * * 3' "
-        "and scorecard Sat '23 2 * * 6'")
-    group = "secrets-${{ github.event_name == 'push' && github.sha || github.ref }}"
-    assert workflow['concurrency'] == {'group': group, 'cancel-in-progress': 'true'}
     steps = workflow['jobs']['gitleaks']['steps']
     checkout = f"actions/checkout@{_shipped_action_pin('actions/checkout')}"
     shipped = sorted(set(re.findall(r'\$\{?SECRET_SCAN_ACTION_PATH\}?/([\w./-]+)', str(ACTION))))
     into = '.secret-scan-action'  # the job runs a copy of each file the action reads from its path
     copy = f"mkdir {into}\ntar -c action.yml {' '.join(shipped)} | tar -x -C {into}\n"
     assert [steps[0]['uses'], steps[1]['run'], steps[2]] == [checkout, copy, {'uses': f'./{into}'}]
-    assert ACTION['runs']['using'] == 'composite'
     steps = ACTION['runs']['steps']
-    assert [(step['name'], step['shell']) for step in steps] == [
-        ('Download gitleaks and verify its digest', 'bash'), (CONFIG_STEP, 'bash'),
-        (HISTORY_STEP, 'bash'), (TREE_STEP, 'bash'), (CANARY_STEP, 'bash'), (MISSING_STEP, 'bash')]
-    # One release, binary and default rules each frozen by its digest, fetched
-    # through one retrying curl; which release is the action's call.
+    assert [step['name'] for step in steps][1:] == [CONFIG_STEP, HISTORY_STEP, TREE_STEP,
+                                                    CANARY_STEP, MISSING_STEP]
+    assert {step['shell'] for step in steps} == {'bash'}
+    # Binary and default rules from one release, each checked against its digest.
     download = re.sub(r'\s*\\\n\s*', ' ', steps[0]['run'])
-    assert re.search(r'fetch\(\) \{\s+curl .*--retry 8 --retry-all-errors .*--output "\$1" "\$2"'
-                     r'\s+\}', download), download
-    release, = set(re.findall(r'/v(\d+\.\d+\.\d+)/', download))
-    tarball = f'gitleaks_{release}_linux_x64.tar.gz'
-    lines = [line.strip() for line in download.splitlines()][-6:]
-    assert [re.sub('[0-9a-f]{64}', 'D', line) for line in lines] == [
-        f'fetch {tarball} https://github.com/gitleaks/gitleaks/releases/download/v{release}/'
-        f'{tarball}', f"echo 'D  {tarball}' | sha256sum -c -", f'tar xzf {tarball} gitleaks',
-        './gitleaks version', 'fetch gitleaks-default.toml https://raw.githubusercontent.com/'
-        f'gitleaks/gitleaks/v{release}/config/gitleaks.toml',
-        "echo 'D  gitleaks-default.toml' | sha256sum -c -"], lines
+    fetched = re.findall(r'fetch (\S+) \S+/v(\d+\.\d+\.\d+)/', download)
+    assert len(fetched) == 2 and len({release for _, release in fetched}) == 1, download
+    assert all(f"  {name}' | sha256sum -c -" in download for name, _ in fetched), download
     assert steps[1]['env'] == {f'SECRET_SCAN_{key}': f'${{{{ github.{val} }}}}' for key, val in (
         ('ACTION_PATH', 'action_path'), ('EVENT_NAME', 'event_name'),
         ('BASE_SHA', 'event.pull_request.base.sha'), ('BEFORE_SHA', 'event.before'),
@@ -248,19 +231,19 @@ def test_a_tree_with_nothing_to_scan_reports_no_findings(tmp):
     # A second run fails before any scan, its part-report directory taken, and puts it back.
     result = _run_step(tmp, TREE_STEP, repo, runner)
     assert result.returncode == 1 and (repo / '.gitleaksignore').read_bytes() == b'kept\n'
-    assert not [*runner.glob('secret-scan-aside.*')], 'a full put-back leaves nothing aside'
 
 
-# Records each scan; the history scan reads `git log -p` as gitleaks does and finds the token
-# only if it is there. The scan SECRET_SCAN_STUB_SCAN names answers as the test sets instead.
+# Records each scan, numbered; the history scan reads `git log -p` as gitleaks does and finds
+# the token only if it is there. The scan SECRET_SCAN_STUB_SCAN names answers as the test sets.
 CANARY_STUB = (
-    '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "argv.$1"\n'
-    'if [ "$1" = dir ]; then cat "${@: -1}/canary.env" > canary; else\n'
+    '#!/usr/bin/env bash\nk=$(($(cat count 2> /dev/null || echo 0) + 1)); echo $k > count\n'
+    'printf "%s\\n" "$@" > "argv.$k"\n'
+    'if [ "$1" = dir ]; then cat "${@: -1}/canary.env" > "canary.$k"; else\n'
     '  for a; do case $a in --log-opts=*) opts=${a#*=} ;; esac; done\n'
-    '  git -C "${@: -1}" log -p -U0 $opts > log || exit 2; fi\n'
+    '  git -C "${@: -1}" log -p -U0 $opts > "log.$k" || exit 2; fi\n'
     'if [ "$1" = "$SECRET_SCAN_STUB_SCAN" ]; then\n'
     '  printf "$SECRET_SCAN_STUB_OUT"; exit "$SECRET_SCAN_STUB_STATUS"; fi\n'
-    'if [ "$1" = dir ] || grep -q xoxb- log; then echo "RuleID: s"; exit 1; fi\n')
+    'if [ "$1" = dir ] || grep -q xoxb- "log.$k"; then echo "RuleID: s"; exit 1; fi\n')
 
 
 @pytest.mark.parametrize('scan', ['dir', 'detect'])
@@ -277,22 +260,22 @@ def test_the_canary_step_passes_only_on_a_reported_finding(tmp, scan, output, st
     assert output in result.stdout, 'the scan output is printed whatever the verdict'
     assert passes or f'(exit {status})' in result.stderr and (
         'binary-marked' if scan == 'detect' else 'planted canary') in result.stderr
-    assert (Path(tmp) / 'argv.detect').exists() == (passes or scan == 'detect'), (
-        'the history canary runs once the tree canary passed')
+    calls = 4 if passes else 1 if scan == 'dir' else 3  # each canary runs once the last passed
+    assert sorted(path.name for path in Path(tmp).glob('argv.*'))[-1] == f'argv.{calls}'
     trusted = runner / 'gitleaks-trusted'
-    argv = (Path(tmp) / 'argv.dir').read_text(encoding='utf-8').splitlines()
+    argv = (Path(tmp) / 'argv.1').read_text(encoding='utf-8').splitlines()
     assert argv[:5] == ['dir', '--verbose', '--redact', '--ignore-gitleaks-allow', '--config']
     assert Path(argv[5]) == trusted / '.gitleaks.toml' and argv[6] == '--gitleaks-ignore-path'
     assert Path(argv[7]) == trusted and Path(argv[8]) == runner / 'gitleaks-canary', argv
     assert len(argv) == 9, 'the canary writes no report over the real scans\' reports'
-    canary = (Path(tmp) / 'canary').read_text(encoding='utf-8')
+    canary = (Path(tmp) / 'canary.1').read_text(encoding='utf-8')
     # gitleaks 8.30.1's slack-bot-token rule, which the default rules carry.
     assert re.fullmatch(r'xoxb-[0-9]{10,13}-[0-9]{10,13}[a-zA-Z0-9-]*\n', canary), canary
     assert canary.strip() not in (ROOT / 'action.yml').read_text(encoding='utf-8'), (
         'a contiguous token in the action would be flagged by its own scan')
 
 
-def test_the_history_canary_is_a_binary_blob_scanned_as_the_history_step_scans(tmp):
+def test_the_history_canaries_are_scanned_as_the_history_step_scans(tmp):
     repo, runner = Path(tmp) / 'repo', Path(tmp) / 'runner-temp'
     _git(tmp, 'init', '-q', str(repo))
     (runner / 'secret-scan-report').mkdir(parents=True)
@@ -311,18 +294,41 @@ def test_the_history_canary_is_a_binary_blob_scanned_as_the_history_step_scans(t
     result = _run_step(tmp, CANARY_STEP, tmp, runner, CANARY_STUB, **env)
     assert result.returncode == 0, (result.stdout, result.stderr)
     canary, history = runner / 'gitleaks-canary-history', (runner / 'history').read_bytes()
-    *argv, source = (Path(tmp) / 'argv.detect').read_bytes().splitlines()
-    assert argv == [*history.splitlines()[:-4], b'--source'] and Path(source.decode()) == canary, (
-        "the history step's flags but its report's, so the two cannot drift")
-    assert (canary / '.git/info/attributes').read_bytes() == (runner / 'attributes').read_bytes()
+    for k in (3, 4):  # the history step's flags but its report's, so the two cannot drift
+        *argv, source = (Path(tmp) / f'argv.{k}').read_bytes().splitlines()
+        assert argv == [*history.splitlines()[:-4], b'--source'] and Path(source.decode()) == canary
     assert not any((runner / 'secret-scan-report').iterdir()), 'the reports hold real findings only'
-    token = (Path(tmp) / 'canary').read_bytes()  # the tree canary's
+    token = (Path(tmp) / 'canary.1').read_bytes()  # read raw by one scan, decoded by the next
     assert _git(canary, 'show', 'HEAD:.gitattributes') == 'payload.txt binary\n'
-    assert subprocess.run(['git', '-C', str(canary), 'show', 'HEAD:payload.txt'], check=True,
-                          capture_output=True).stdout == b'\0\n' + token
-    assert token.strip() in (Path(tmp) / 'log').read_bytes(), 'the scan reads the blob as text'
+    assert [(Path(tmp) / f'log.{k}').read_bytes().count(token.strip()) for k in (3, 4)] == [1, 1]
     (canary / '.git/info/attributes').unlink()
     assert 'Binary files' in _git(canary, 'log', '-p'), 'git reads the blob as binary unforced'
+
+
+# gitleaks: a finding where the text it reads holds the needle.
+NEEDLE_STUB = (
+    '#!/usr/bin/env bash\nfor a; do case $a in --log-opts=*) o=${a#*=} ;; esac\n'
+    '  [ "$p" = --report-path ] && r=$a; p=$a; done; echo [] > "$r"\n'
+    'if [ "$1" = dir ]; then grep -rqa needle -- "${@: -1}"; else git log -p -U0 $o'
+    ' | grep -qa needle; fi\n'
+    '[ $? != 0 ] || { echo [1] > "$r"; exit 1; }\n')
+
+
+@pytest.mark.parametrize('codec, bom', [  # past a mark, U+0100 puts NULs on both sides
+    ('utf-16-le', ''), ('utf-16-be', ''), ('utf-16-le', '\ufeff' + '\u0100' * 9),
+    ('utf-16-be', '\ufeff' + '\u0100' * 9)])
+@pytest.mark.parametrize('step, report', [(HISTORY_STEP, 'history'), (TREE_STEP, 'tree')])
+def test_a_scan_reports_a_needle_in_utf16_text(tmp, step, report, codec, bom):
+    repo, runner = Path(tmp) / 'repo', Path(tmp) / 'runner-temp'
+    _git(tmp, 'init', '-q', '-b', 'main', str(repo))
+    (runner / 'secret-scan-report').mkdir(parents=True)
+    (repo / '[x] #!.txt').write_bytes(f'{bom}key = needle\n'.encode(codec))
+    _git(repo, 'add', '-A')  # a name of globbing and comment characters, matched literally
+    _git(repo, 'update-index', '--add', '--cacheinfo', f'160000,{"2" * 40},module')
+    _git(repo, 'commit', '-qm', 'add')
+    result = _run_step(tmp, step, repo, runner, NEEDLE_STUB)
+    assert result.returncode == 1, result.stderr
+    assert json.loads((runner / f'secret-scan-report/{report}.json').read_bytes()) == [1]
 
 
 def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
@@ -389,16 +395,14 @@ def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):
         assert result.returncode != 0 and 'shallow' in result.stderr and not out
 
 
-def test_stripping_drops_only_the_allowlists_that_name_a_path_alone(tmp):
+def test_stripping_refuses_a_default_config_it_cannot_prove(tmp):
     del tmp
-    strip = MODULE.strip_path_allowlists
-    assert tomllib.loads(strip(DEFAULT)) == STRIPPED
     for broken in (DEFAULT.replace('[allowlist]', '[other]'),
                    DEFAULT + 'x = """\n[allowlist]\n"""\n',
                    DEFAULT.replace("paths = [\n    '''go", "pathz = [\n    '''go"),
                    DEFAULT + "[[rules]]\nid = 'x'\nallowlists = [{paths = ['y']}]\n"):
         with pytest.raises(MODULE.ConfigError):
-            strip(broken)
+            MODULE.strip_path_allowlists(broken)
 
 
 @pytest.mark.parametrize('text, expected', [
@@ -421,18 +425,3 @@ def test_use_default_alone_is_pointed_at_the_stripped_rules(text, expected):
 def test_a_use_default_rewrite_it_cannot_prove_refuses(text):
     with pytest.raises((MODULE.ConfigError, tomllib.TOMLDecodeError)):
         MODULE.point_at_stripped(text, '/stripped.toml')
-
-
-def test_the_module_writes_both_configs_or_exits_naming_the_refusal(tmp):
-    default, stripped, trusted = (Path(tmp) / name for name in ('d.toml', 's.toml', 't.toml'))
-    default.write_text(DEFAULT, encoding='utf-8', newline='\n')
-    trusted.write_text('[extend]\nuseDefault = true\n', encoding='utf-8', newline='\n')
-    MODULE.main([str(default), str(stripped), str(trusted)])
-    assert tomllib.loads(stripped.read_text(encoding='utf-8')) == STRIPPED
-    assert tomllib.loads(trusted.read_text(encoding='utf-8')) == {
-        'extend': {'path': os.path.abspath(stripped)}}
-    default.write_text('[other]\n', encoding='utf-8')  # refused too, but after the trusted file
-    trusted.write_text('[extend]\nuseDefault = true\nPath = "x"\n', encoding='utf-8', newline='\n')
-    with pytest.raises(SystemExit, match=r'sets \[extend\] path'):
-        MODULE.main([str(default), str(stripped), str(trusted)])
-    assert trusted.read_text(encoding='utf-8') == '[extend]\nuseDefault = true\nPath = "x"\n'

@@ -16,7 +16,6 @@ DRIVER = 'secret-scan-utf16'
 
 
 def decoded(data):
-    data = data.replace(b'\r\n', b'\n')  # undo a checkout's CR before each LF byte
     if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
         return data.decode('utf-16', 'replace')
     # No byte-order mark: ASCII in UTF-16 puts its NULs on one side of each pair.

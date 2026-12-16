@@ -50,6 +50,7 @@ scripts/*
 !scripts/ci/
 scripts/ci/*
 !scripts/ci/secret_scan_config.py
+!scripts/ci/secret_scan_utf16.py
 !tests/
 tests/*
 !tests/_workflows.py

@@ -309,8 +309,7 @@ def test_the_history_canaries_are_scanned_as_the_history_step_scans(tmp):
     assert result.returncode == 1 and 'cannot tell an unread history' in result.stderr
 
 
-# gitleaks: a finding where the text it reads holds the needle; git's error logged, exit 0.
-NEEDLE_STUB = (
+NEEDLE_STUB = (  # gitleaks: a finding where its text holds the needle; git's error logged
     '#!/usr/bin/env bash\nfor a; do case $a in --log-opts=*) o=${a#*=} ;; esac\n'
     '  [ "$p" = --report-path ] && r=$a; p=$a; done; echo [] > "$r"\n'
     'if [ "$1" = dir ]; then grep -rqa needle -- "${@: -1}"; else git log -p -U0 $o 2> "$r.err"'
@@ -331,13 +330,16 @@ def test_a_scan_reads_utf16_and_fails_on_a_history_it_cannot_read(tmp, step, rep
     _git(repo, 'add', '-A')
     _git(repo, 'update-index', '--add', '--cacheinfo', f'160000,{"2" * 40},module')
     _git(repo, 'commit', '-qm', 'add')
-    os.utime(repo / name, (1, 1))  # stat-dirty: git log never reads this copy for a loose blob
     (repo / '.gitattributes').write_text('* text eol=crlf working-tree-encoding=UTF-16LE\n')
-    lost = '' if found else f'fatal: unable to read {"1" * 40}'  # as a partial clone can fail
-    result = _run_step(tmp, step, repo, runner, NEEDLE_STUB, SECRET_SCAN_STUB_LOST=lost)
+    if step == HISTORY_STEP:  # a converted checkout git counts as clean: git log may read it
+        (repo / name).unlink()
+        _git(repo, 'checkout', '--', name)
+        os.utime(repo / '.git/index', (2 ** 31,) * 2)  # not racy: no content check
+    result = _run_step(tmp, step, repo, runner, NEEDLE_STUB,  # as a partial clone can fail
+                       SECRET_SCAN_STUB_LOST='fatal: unable to read 111' * (not found))
     assert result.returncode == (found or step == HISTORY_STEP), result.stderr
     assert json.loads((runner / f'secret-scan-report/{report}.json').read_bytes()) == [1] * found
-    assert found or step == TREE_STEP or f'incomplete:\nERR [git] {lost}' in result.stderr
+    assert found or step == TREE_STEP or 'incomplete:\nERR [git] fatal: unable' in result.stderr
 
 
 def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):

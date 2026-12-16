@@ -27,13 +27,14 @@ checked-out working tree, every top-level entry but `.git`. No rule matches the
 raw bytes of UTF-16 text, so each scan runs again over the UTF-16 content it
 finds, little- or big-endian, with or without a byte-order mark, decoded to
 UTF-8: the history scan over the commits adding it, at their paths, and the tree
-scan over decoded copies, at theirs. A history scan git cannot read in full,
-as in a blobless clone whose origin cannot serve a blob, fails, naming git's
-error. Both scans use the
-same config and ignore list, the tree scan reports even when the history scan
-has findings, and a finding in either fails the action; either way it puts back
-the checkout files it moves aside, so later steps see the tree it found, and one
-it cannot put back fails the step and stays under `$RUNNER_TEMP`. Each writes a
+scan over decoded copies, at theirs, though not over a tracked file the checkout
+converted, whose blob the history scan reads. A history scan git cannot read in
+full, as in a blobless clone whose origin cannot serve a blob, fails, naming
+git's error. Both scans use the same config and ignore list, the tree scan
+reports even when the history scan has findings, and a finding in either fails
+the action; either way it puts back the checkout files it moves aside, so later
+steps see the tree it found, and one it cannot put back fails the step and
+stays under `$RUNNER_TEMP`. Each writes a
 gitleaks JSON report, `[]` when clean and the findings when red:
 `$RUNNER_TEMP/secret-scan-report/history.json` and `tree.json`, for an
 `actions/upload-artifact` step with `if: ${{ !cancelled() }}`, so it runs

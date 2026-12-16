@@ -61,12 +61,12 @@ STRIPPED = {'title': 'default', 'rules': [{'id': 'github-pat'}, {
 MODULE = types.SimpleNamespace(**runpy.run_path(str(ROOT / 'scripts/ci/secret_scan_config.py')))
 
 
-def _git(repo, *arguments):
+def _git(repo, *arguments, input_=None):
     # A fixed identity, never the ambient one, and no detached maintenance racing a snapshot.
     config = ('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c',
               'commit.gpgsign=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0')
     return subprocess.run(['git', '-C', str(repo), *config, *arguments], check=True,
-                          capture_output=True, text=True).stdout
+                          capture_output=True, text=True, input=input_).stdout
 
 
 def _run_step(tmp, name, cwd, runner, gitleaks='', shell='', **env):
@@ -240,7 +240,8 @@ CANARY_STUB = (
     'printf "%s\\n" "$@" > "argv.$k"\n'
     'if [ "$1" = dir ]; then cat "${@: -1}/canary.env" > "canary.$k"; else\n'
     '  for a; do case $a in --log-opts=*) opts=${a#*=} ;; esac; done\n'
-    '  git -C "${@: -1}" log -p -U0 $opts > "log.$k" || exit 2; fi\n'
+    '  if ! git -C "${@: -1}" log -p -U0 $opts > "log.$k" 2> "err.$k"; then  # as gitleaks does\n'
+    '    [ -n "$SECRET_SCAN_STUB_QUIET" ] || sed "s/^/ERR [git] /" "err.$k"; exit 0; fi; fi\n'
     'if [ "$1" = "$SECRET_SCAN_STUB_SCAN" ]; then\n'
     '  printf "$SECRET_SCAN_STUB_OUT"; exit "$SECRET_SCAN_STUB_STATUS"; fi\n'
     'if [ "$1" = dir ] || grep -q xoxb- "log.$k"; then echo "RuleID: s"; exit 1; fi\n')
@@ -260,7 +261,7 @@ def test_the_canary_step_passes_only_on_a_reported_finding(tmp, scan, output, st
     assert output in result.stdout, 'the scan output is printed whatever the verdict'
     assert passes or f'(exit {status})' in result.stderr and (
         'binary-marked' if scan == 'detect' else 'planted canary') in result.stderr
-    calls = 4 if passes else 1 if scan == 'dir' else 3  # each canary runs once the last passed
+    calls = 5 if passes else 1 if scan == 'dir' else 3  # each canary runs once the last passed
     assert sorted(path.name for path in Path(tmp).glob('argv.*'))[-1] == f'argv.{calls}'
     trusted = runner / 'gitleaks-trusted'
     argv = (Path(tmp) / 'argv.1').read_text(encoding='utf-8').splitlines()
@@ -303,32 +304,42 @@ def test_the_history_canaries_are_scanned_as_the_history_step_scans(tmp):
     assert [(Path(tmp) / f'log.{k}').read_bytes().count(token.strip()) for k in (3, 4)] == [1, 1]
     (canary / '.git/info/attributes').unlink()
     assert 'Binary files' in _git(canary, 'log', '-p'), 'git reads the blob as binary unforced'
+    result = _run_step(tmp, CANARY_STEP, tmp, Path(tempfile.mkdtemp(dir=tmp)), CANARY_STUB,
+                       SECRET_SCAN_STUB_QUIET='1')  # gitleaks no longer logs a git error
+    assert result.returncode == 1 and 'cannot tell an unread history' in result.stderr
 
 
-# gitleaks: a finding where the text it reads holds the needle.
+# gitleaks: a finding where the text it reads holds the needle; a failed git log logged, exit 0.
 NEEDLE_STUB = (
     '#!/usr/bin/env bash\nfor a; do case $a in --log-opts=*) o=${a#*=} ;; esac\n'
     '  [ "$p" = --report-path ] && r=$a; p=$a; done; echo [] > "$r"\n'
-    'if [ "$1" = dir ]; then grep -rqa needle -- "${@: -1}"; else git log -p -U0 $o'
-    ' | grep -qa needle; fi\n'
+    'if [ "$1" = dir ]; then grep -rqa needle -- "${@: -1}"; else git log -p -U0 $o 2> "$r.err"'
+    ' | grep -qa needle\n  f=$?; sed "s/^/ERR [git] /" "$r.err" >&2; [ $f = 0 ]; fi\n'
     '[ $? != 0 ] || { echo [1] > "$r"; exit 1; }\n')
 
 
 @pytest.mark.parametrize('codec, bom', [  # past a mark, U+0100 puts NULs on both sides
     ('utf-16-le', ''), ('utf-16-be', ''), ('utf-16-le', '\ufeff' + '\u0100' * 9),
-    ('utf-16-be', '\ufeff' + '\u0100' * 9)])
+    ('utf-16-be', '\ufeff' + '\u0100' * 9), ('lost', '')])
 @pytest.mark.parametrize('step, report', [(HISTORY_STEP, 'history'), (TREE_STEP, 'tree')])
-def test_a_scan_reports_a_needle_in_utf16_text(tmp, step, report, codec, bom):
+def test_a_scan_reads_utf16_and_fails_on_a_history_it_cannot_read(tmp, step, report, codec, bom):
     repo, runner = Path(tmp) / 'repo', Path(tmp) / 'runner-temp'
     _git(tmp, 'init', '-q', '-b', 'main', str(repo))
     (runner / 'secret-scan-report').mkdir(parents=True)
-    (repo / '[x] #!.txt').write_bytes(f'{bom}key = needle\n'.encode(codec))
+    text, found = ('x\n', False) if codec == 'lost' else (f'{bom}key = needle\n', True)
+    (repo / '[x] #!.txt').write_bytes(text.encode(codec.replace('lost', 'utf-16-le')))
     _git(repo, 'add', '-A')  # a name of globbing and comment characters, matched literally
     _git(repo, 'update-index', '--add', '--cacheinfo', f'160000,{"2" * 40},module')
     _git(repo, 'commit', '-qm', 'add')
+    if not found:  # a blob the clone lacks, as a partial clone's origin can fail to serve
+        tree = _git(repo, 'mktree', '--missing', input_=f'100644 blob {"1" * 40}\tx\n').strip()
+        _git(repo, 'update-ref', 'refs/heads/main', _git(
+            repo, 'commit-tree', '-p', 'HEAD', '-m', 'lost', tree).strip())
     result = _run_step(tmp, step, repo, runner, NEEDLE_STUB)
-    assert result.returncode == 1, result.stderr
-    assert json.loads((runner / f'secret-scan-report/{report}.json').read_bytes()) == [1]
+    assert result.returncode == (found or step == HISTORY_STEP), result.stderr
+    assert json.loads((runner / f'secret-scan-report/{report}.json').read_bytes()) == [1] * found
+    assert found or step == TREE_STEP or 'incomplete:\nERR [git] fatal: unable to read 111' in (
+        result.stderr), result.stderr
 
 
 def test_the_trusted_config_step_reads_the_trusted_event_commit(tmp):

@@ -334,7 +334,7 @@ def test_a_scan_reads_utf16_and_fails_on_a_history_it_cannot_read(tmp, step, rep
     if step == HISTORY_STEP:  # a converted checkout git counts as clean: git log may read it
         (repo / name).unlink()
         _git(repo, 'checkout', '--', name)
-        os.utime(repo / '.git/index', (2 ** 31,) * 2)  # not racy: no content check
+        os.utime(repo / '.git/index', (2 ** 31, 2 ** 31))  # not racy: no content check
     result = _run_step(tmp, step, repo, runner, NEEDLE_STUB,  # as a partial clone can fail
                        SECRET_SCAN_STUB_LOST='fatal: unable to read 111' * (not found))
     assert result.returncode == (found or step == HISTORY_STEP), result.stderr

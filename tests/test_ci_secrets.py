@@ -106,7 +106,7 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
     download = re.sub(r'\s*\\\n\s*', ' ', steps[0]['run'])
     fetched = re.findall(r'fetch (\S+) \S+/v(\d+\.\d+\.\d+)/', download)
     assert len(fetched) == 2 and len({release for _, release in fetched}) == 1, download
-    assert all(f"  {name}' | sha256sum -c -" in download for name, _ in fetched), download
+    assert all(f"  {name}' | sha256sum -c -\n" in download for name, _ in fetched), download
     assert steps[1]['env'] == {f'SECRET_SCAN_{key}': f'${{{{ github.{val} }}}}' for key, val in (
         ('ACTION_PATH', 'action_path'), ('EVENT_NAME', 'event_name'),
         ('BASE_SHA', 'event.pull_request.base.sha'), ('BEFORE_SHA', 'event.before'),

@@ -127,16 +127,16 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
 
 
 @pytest.mark.parametrize('state', [
-    'tracked', 'file', 'dir', 'link', 'dangling', 'absent', 'lost', 'refused'])
+    'tracked', 'file', 'dir', 'link', 'dangling', 'absent', 'no info', 'lost', 'refused'])
 @pytest.mark.parametrize('leak', [True, False])
 @pytest.mark.parametrize('step', [HISTORY_STEP, TREE_STEP])
 def test_the_scan_steps_clear_the_judged_exemptions_and_report(tmp, step, leak, state):
     repo, outside = Path(tmp) / 'repo', Path(tmp) / 'outside'
-    _git(tmp, 'init', '-q', '-b', 'main', str(repo))
+    _git(tmp, 'init', '-q', '-b', 'main', *['--template='] * (state == 'no info'), str(repo))
     entries = ('-dash.txt', '.hidden', 'a.txt', 'sub', 'z.txt')
     judged = ('.gitleaksignore', 'sub/.gitleaksignore', '.git/info/attributes')  # one state
-    planted = () if state in ('link', 'dangling', 'absent') else judged if state != 'dir' else [
-        f'{name}/kept' for name in judged]
+    planted = [f'{name}/kept' for name in judged] if state == 'dir' else judged if state in (
+        'tracked', 'file', 'lost', 'refused') else ()
     for name in (*entries[:3], 'sub/x', entries[4], '../outside/.gitleaksignore', *planted):
         (repo / name).parent.mkdir(exist_ok=True)
         (repo / name).write_text('x\n', encoding='utf-8', newline='\n')
@@ -284,14 +284,14 @@ def test_the_history_canaries_are_scanned_as_the_history_step_scans(tmp):
               'cat .git/info/attributes > "$RUNNER_TEMP/attributes"\necho [] > "${@: -1}"\n')
     assert _run_step(tmp, HISTORY_STEP, repo, runner, record).returncode == 0
     (runner / 'secret-scan-report/history.json').unlink()
-    (Path(tmp) / 'hooks').mkdir()
-    hook = Path(tmp) / 'hooks/prepare-commit-msg'  # one --no-verify does not skip
+    (hooks := Path(tmp) / 'hooks').mkdir()
+    hook = hooks / 'prepare-commit-msg'  # one --no-verify does not skip
     hook.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8', newline='\n')
-    hook.chmod(0o755)  # a runner's identity, signing and hooks:
+    hook.chmod(0o755)  # a runner's identity, signing, hooks and info-less template:
     ambient = {'user.name': '', 'user.email': '', 'commit.gpgsign': 'true',
-               'core.hooksPath': str(Path(tmp) / 'hooks')}
+               'core.hooksPath': str(hooks), 'init.templateDir': str(hooks)}
     env = {f'GIT_CONFIG_{kind}_{i}': value for i, pair in enumerate(ambient.items())
-           for kind, value in zip(('KEY', 'VALUE'), pair)} | {'GIT_CONFIG_COUNT': '4'}
+           for kind, value in zip(('KEY', 'VALUE'), pair)} | {'GIT_CONFIG_COUNT': '5'}
     result = _run_step(tmp, CANARY_STEP, tmp, runner, CANARY_STUB, **env)
     assert result.returncode == 0, (result.stdout, result.stderr)
     canary, history = runner / 'gitleaks-canary-history', (runner / 'history').read_bytes()

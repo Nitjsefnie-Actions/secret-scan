@@ -108,6 +108,8 @@ runs:
         }
         trap put_back EXIT
         set_aside .gitleaksignore
+        # An init.templateDir without info/ leaves none; put_back then removes this one.
+        if [ ! -d .git/info ]; then set_aside .git/info; mkdir .git/info; fi
         set_aside .git/info/attributes
         # diff forces a NUL-bearing blob's content into git log -p; unset or -diff hides it.
         echo '* diff' > .git/info/attributes
@@ -245,6 +247,7 @@ runs:
         git -C "$repo" add .gitattributes payload.txt utf16.txt
         git -C "$repo" -c user.name=secret-scan -c user.email=secret-scan@invalid \
           -c commit.gpgsign=false -c core.hooksPath="$repo/.git/no-hooks" commit -qm canary
+        mkdir -p "$repo/.git/info"
         echo '* diff' > "$repo/.git/info/attributes"
         opts=(--full-history --all --diff-filter=uxdb --diff-merges=first-parent)
         require_finding 'canary in a binary-marked commit' 'the history scan skips binary content' detect \

@@ -29,13 +29,18 @@ is tracked, so there is no shellcheck job.
 The `gitleaks` job tests the proposed action on each pull request. A released
 pin would test an older revision. The job copies `action.yml` and the scripts
 it reads into `.secret-scan-action`. Freshness treats `uses: ./` as reading
-every tracked file, so a commit to `main` touching any file would fail every
-open pull request until it rebases. The lint and type jobs name `setup.cfg`
-and `pyrightconfig.json` for the same reader.
+every tracked file. A new pull request run checks out a merge commit that
+already includes `main`. With `uses: ./`, even an unrelated edit on `main`
+could fail a run already in progress or a rerun of an older merge commit.
+The lint and type jobs name `setup.cfg` and `pyrightconfig.json` for the same
+reader.
 
-The coverage report uses the `ubuntu-latest / Python 3.15` cell. This label
-also keys the run times in `.github/test-times.json`. Renaming it to
-`ubuntu-latest-py3.15` would leave the recorded timings under the old key.
+The coverage report uses the `ubuntu-latest / Python 3.15` cell. When
+changing the label or the measured Python version, update the cell in
+`.github/ci-thresholds.json`, `.github/workflows/tests.yml` and
+`.github/workflows/test-ratchet-comment.yml` together. The label also keys
+the run times in `.github/test-times.json`. Renaming it without moving the
+timings would leave them under the old key.
 
 Run these from the repository root with the virtual environment active:
 

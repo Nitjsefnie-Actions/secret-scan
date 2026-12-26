@@ -26,11 +26,16 @@ The `require-ci-aggregate` ruleset requires each CI context by name, as
 claim's and pr-gate's do, so `tests.yml` has no aggregate job; no shell file
 is tracked, so there is no shellcheck job.
 
-The `gitleaks` job runs the action from a copy of `action.yml` and the files it
-reads, not through `uses: ./`: freshness reads a `uses: ./` step as reading
+The `gitleaks` job tests the proposed action on each pull request. A released
+pin would test an older revision. The job copies `action.yml` and the scripts
+it reads into `.secret-scan-action`. Freshness treats `uses: ./` as reading
 every tracked file, so a commit to `main` touching any file would fail every
 open pull request until it rebases. The lint and type jobs name `setup.cfg`
 and `pyrightconfig.json` for the same reader.
+
+The coverage report uses the `ubuntu-latest / Python 3.15` cell. This label
+also keys the run times in `.github/test-times.json`. Renaming it to
+`ubuntu-latest-py3.15` would leave the recorded timings under the old key.
 
 Run these from the repository root with the virtual environment active:
 

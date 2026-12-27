@@ -26,7 +26,6 @@
     },
     "macos-latest / Python 3.15": {
       "tests/test_ci_secrets.py": [
-        2.5,
         7.42,
         13.2,
         18.88,
@@ -35,7 +34,8 @@
         35.55,
         35.12,
         38.59,
-        43.8
+        43.8,
+        35.36
       ],
       "tests/test_conftest.py": [
         12.51,

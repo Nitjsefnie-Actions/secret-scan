@@ -16,7 +16,7 @@ mutable branch or tag.
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: Nitjsefnie-Actions/secret-scan@2539009d342dd4c67745898cbc1f25ea2a6920a4 # v1.3.2
+      - uses: Nitjsefnie-Actions/secret-scan@8d54261ed1a257d5619fb1c9f42428daf32c22bd # v1.3.3
 ```
 
 ## What it checks

@@ -115,11 +115,12 @@ runs:
         echo '* diff' > .git/info/attributes
         opts=(--full-history --all --diff-filter=uxdb --diff-merges=first-parent)
         log="$RUNNER_TEMP/secret-scan-history.log"
+        # scan REPORT LOG_OPTIONS [GITLEAKS_OPTION...]
         scan() {
           if "$RUNNER_TEMP/gitleaks" detect --verbose --redact --ignore-gitleaks-allow \
             --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
             --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
-            --log-opts="${opts[*]}" --report-format json --report-path "$1" 2> "$log"
+            --log-opts="$2" --report-format json --report-path "$1" "${@:3}" 2> "$log"
           then rc=0; else rc=$?; fi
           cat "$log" >&2
           # gitleaks logs a git log that failed and reports the history it never read as clean.
@@ -131,22 +132,21 @@ runs:
           return "$rc"
         }
         report="$RUNNER_TEMP/secret-scan-report/history.json"
-        if scan "$report"; then status=0; else status=$?; fi
-        # No rule matches UTF-16's raw bytes: the paths holding it are scanned again, decoded.
-        textconv="$(python3 -I "$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_utf16.py" \
-          history .git/info/attributes "${opts[@]}")"
-        if [ -n "$textconv" ]; then
-          n="${GIT_CONFIG_COUNT:-0}"
-          export "GIT_CONFIG_KEY_$n=diff.secret-scan-utf16.textconv" \
-            "GIT_CONFIG_VALUE_$n=$textconv" "GIT_CONFIG_COUNT=$((n + 1))"
+        if scan "$report" "${opts[*]}"; then status=0; else status=$?; fi
+        # No rule matches UTF-16's raw bytes: a repository of the same commits, whose git log
+        # decodes it, is scanned too.
+        echo 'looking for UTF-16 text in the history'
+        decoded="$RUNNER_TEMP/secret-scan-utf16-history"
+        exclude="$(python3 -I "$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_utf16.py" \
+          history "$decoded")"
+        if [ -n "$exclude" ]; then
+          echo 'scanning the history again with its UTF-16 text decoded'
           utf16="$RUNNER_TEMP/secret-scan-utf16-history.json"
-          # With no index, git hands the driver the blob, never a checked-out copy it converted.
-          if GIT_INDEX_FILE="$RUNNER_TEMP/secret-scan-no-index" scan "$utf16"; then decoded=0
-          else decoded=$?; fi
+          if scan "$utf16" "$exclude ${opts[*]}" --source "$decoded"; then again=0; else again=$?; fi
           python3 -I -c 'import json, sys
         found = [f for p in sys.argv[1:] for f in json.load(open(p, encoding="utf-8"))]
         json.dump(found, open(sys.argv[1], "w", encoding="utf-8"), indent=1)' "$report" "$utf16"
-          if [ "$status" -eq 0 ]; then status=$decoded; fi
+          if [ "$status" -eq 0 ]; then status=$again; fi
         fi
         exit "$status"
 
@@ -252,16 +252,13 @@ runs:
         opts=(--full-history --all --diff-filter=uxdb --diff-merges=first-parent)
         require_finding 'canary in a binary-marked commit' 'the history scan skips binary content' detect \
           --log-opts="${opts[*]}" --source "$repo"
-        textconv="$(cd "$repo" && python3 -I "$decode" history .git/info/attributes "${opts[@]}")"
-        if [ -z "$textconv" ]; then
+        exclude="$(cd "$repo" && python3 -I "$decode" history "$repo-utf16")"
+        if [ -z "$exclude" ]; then
           echo "the history scan finds no UTF-16 blob in the canary commit" >&2
           exit 1
         fi
-        n="${GIT_CONFIG_COUNT:-0}"
-        export "GIT_CONFIG_KEY_$n=diff.secret-scan-utf16.textconv" \
-          "GIT_CONFIG_VALUE_$n=$textconv" "GIT_CONFIG_COUNT=$((n + 1))"
-        GIT_INDEX_FILE="$RUNNER_TEMP/secret-scan-no-index" require_finding 'UTF-16 canary in a commit' \
-          'the history scan reads no UTF-16 text' detect --log-opts="${opts[*]}" --source "$repo"
+        require_finding 'UTF-16 canary in a commit' 'the history scan reads no UTF-16 text' detect \
+          --log-opts="$exclude ${opts[*]}" --source "$repo-utf16"
         # A history git cannot read, as the history step scans it: gitleaks must log git's error.
         lost="$RUNNER_TEMP/gitleaks-canary-unreadable"
         git init -q "$lost"

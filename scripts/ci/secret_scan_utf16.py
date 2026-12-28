@@ -2,7 +2,7 @@
 """Decode the UTF-16 text whose raw bytes no rule matches, for the secret scan.
 
     secret_scan_utf16.py tree SOURCE MIRROR
-    secret_scan_utf16.py history ATTRIBUTES LOG_OPTION...
+    secret_scan_utf16.py history SCRATCH
     secret_scan_utf16.py textconv FILE
 """
 import os
@@ -13,11 +13,14 @@ import tempfile
 from pathlib import Path
 
 DRIVER = 'secret-scan-utf16'
+NOTES = f'refs/notes/textconv/{DRIVER}'
 
 
 def decoded(data):
     if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
         return data.decode('utf-16', 'replace')
+    if b'\0' not in data:
+        return ''
     # No byte-order mark: ASCII in UTF-16 puts its NULs on one side of each pair.
     even, odd = data[0::2].count(0), data[1::2].count(0)
     if odd > 3 * even:
@@ -44,22 +47,11 @@ def tree(source, mirror):
                 target.write_text(text, encoding='utf-8', newline='')
 
 
-def _added(log_options):
-    raw = subprocess.run(['git', 'log', '--raw', '-z', '--no-abbrev', '--format=', *log_options],
-                         check=True, stdout=subprocess.PIPE).stdout.split(b'\0')
-    paths, i = {}, 0
-    while i < len(raw):
-        meta = raw[i].lstrip(b'\n').split()
-        i += 1
-        if meta[:1] and meta[0].startswith(b':'):
-            count = 2 if meta[4][:1] in b'RC' else 1  # a rename's source too
-            if meta[1] != b'160000':  # a submodule commit
-                paths.setdefault(meta[3], set()).update(raw[i:i + count])
-            i += count
-    return paths
-
-
-def _utf16_blobs(blobs):
+def _blobs():
+    listed = subprocess.run(['git', 'cat-file', '--batch-all-objects', '--unordered',  # pack order
+                             '--batch-check=%(objecttype) %(objectname)'],
+                            check=True, stdout=subprocess.PIPE).stdout
+    blobs = [line[5:] for line in listed.splitlines() if line.startswith(b'blob ')]
     with tempfile.TemporaryFile() as names:
         names.write(b''.join(blob + b'\n' for blob in blobs))
         names.seek(0)
@@ -68,37 +60,59 @@ def _utf16_blobs(blobs):
             assert batch.stdout is not None
             for _ in blobs:  # an unreadable object has no size, so raises
                 blob, _, size = batch.stdout.readline().split()
-                if decoded(batch.stdout.read(int(size) + 1)[:-1]):
-                    yield blob
+                yield blob, decoded(batch.stdout.read(int(size) + 1)[:-1])
 
 
-def _pattern(path):
-    glob = b'/' + b''.join(b'\\' + bytes([c]) if c in b'\\*?[' else bytes([c]) for c in path)
-    quoted = b''.join(b'\\' + bytes([c]) if c in b'"\\' else b'\\%03o' % c
-                      if c < 0x20 or c > 0x7e else bytes([c]) for c in glob)
-    return b'"' + quoted + b'"'
-
-
-def history(attributes, *log_options):
-    added = _added(log_options)
-    paths = sorted({path for blob in _utf16_blobs(sorted(added)) for path in added[blob]})
-    if not paths:
-        return
+def _repository(scratch, command):
+    """Make scratch a repository of the commits git log --all finds here."""
+    def ask(*arguments, **options):
+        return subprocess.run(['git', *arguments], stdout=subprocess.PIPE, text=True,
+                              **{'check': True, **options}).stdout.strip()
+    form = ask('rev-parse', '--show-object-format')
+    subprocess.run(['git', 'init', '-q', '--template=', f'--object-format={form}', scratch],
+                   check=True)
+    config = {f'diff.{DRIVER}.textconv': command, f'diff.{DRIVER}.cachetextconv': 'true',
+              'mailmap.file': os.path.abspath('.mailmap'),  # a finding's author, link
+              'remote.origin.url': ask('ls-remote', '--quiet', '--get-url', check=False,
+                                       stderr=subprocess.DEVNULL)}
+    for key, value in config.items():
+        subprocess.run(['git', '-C', scratch, 'config', key, value], check=True)
+    git = Path(scratch, '.git')
+    (git / 'info').mkdir()
     # The driver gets the blob as stored: no judged attribute converts it first.
-    want = {b'diff': DRIVER.encode()} | dict.fromkeys(
-        [b'text', b'working-tree-encoding', b'filter', b'ident'], b'unset')
-    Path(attributes).write_bytes(b''.join([b'* -diff\n'] + [_pattern(path) + b' ' + b' '.join(
-        b'-' + key for key in list(want)[1:]) + b' diff=' + DRIVER.encode() + b'\n'
-        for path in paths]))
-    # A pattern missing its path would hide that path's text.
-    check = subprocess.run(['git', 'check-attr', '-z', '--stdin', *map(bytes.decode, want)],
-                           check=True, input=b''.join(path + b'\0' for path in paths),
-                           stdout=subprocess.PIPE).stdout.split(b'\0')
-    missed = {path for path, key, value in zip(check[0::3], check[1::3], check[2::3])
-              if want[key] != value}
-    if missed or len(check) != 3 * len(want) * len(paths) + 1:
-        raise SystemExit(f'no textconv driver reaches {missed or "every path"}')
-    print(shlex.join([sys.executable, '-I', os.path.abspath(__file__), 'textconv']))
+    (git / 'info/attributes').write_bytes(
+        f'* diff={DRIVER} -text -working-tree-encoding -filter -ident\n'.encode())
+    objects = os.path.abspath(ask('rev-parse', '--git-path', 'objects'))
+    (git / 'objects/info/alternates').write_bytes(os.fsencode(objects) + b'\n')
+    tips = ask('rev-list', '--no-walk', '--all').split()
+    subprocess.run(['git', '-C', scratch, 'update-ref', '--stdin'], check=True, input=''.join(
+        f'create refs/heads/{tip} {tip}\n' for tip in tips).encode())
+
+
+def history(scratch):
+    command = shlex.join([sys.executable, '-I', os.path.abspath(__file__), 'textconv'])
+    _repository(scratch, command)
+    # git's textconv cache, a note per blob under a commit naming the command, spares a process
+    # per blob; one without still gets its own.
+    notes, found = [], 0
+    with subprocess.Popen(['git', '-C', scratch, 'fast-import', '--quiet'],
+                          stdin=subprocess.PIPE) as cache:
+        assert cache.stdin is not None
+        cache.stdin.write(b'blob\nmark :1\ndata 0\n')
+        for blob, text in _blobs():
+            if text:
+                found += 1
+                data = text.encode('utf-8')
+                cache.stdin.write(b'blob\nmark :%d\ndata %d\n%b\n' % (found + 1, len(data), data))
+            # Two levels deep: fast-import searches a directory linearly.
+            notes.append(b'M 100644 :%d %b/%b/%b\n' % (
+                found + 1 if text else 1, blob[:2], blob[2:4], blob[4:]))
+        cache.stdin.write(b'commit %b\ncommitter s <s> 0 +0000\ndata <<EOF\n%b\nEOF\n%b' % (
+            NOTES.encode(), command.encode(), b''.join(notes)))
+    if cache.returncode:
+        raise SystemExit('git fast-import could not write the decoded text')
+    if found:
+        print(f'--exclude={NOTES}')  # no commit of the history
 
 
 def textconv(path):

@@ -280,16 +280,14 @@ def test_the_history_canaries_are_scanned_as_the_history_step_scans(tmp):
     repo, runner = Path(tmp) / 'repo', Path(tmp) / 'runner-temp'
     _git(tmp, 'init', '-q', str(repo))
     (runner / 'secret-scan-report').mkdir(parents=True)
-    record = ('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/history"\n'
-              'cat .git/info/attributes > "$RUNNER_TEMP/attributes"\necho [] > "${@: -1}"\n')
+    record = '#!/bin/bash\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/history"\necho [] > "${@: -1}"\n'
     assert _run_step(tmp, HISTORY_STEP, repo, runner, record).returncode == 0
     (runner / 'secret-scan-report/history.json').unlink()
-    (hooks := Path(tmp) / 'hooks').mkdir()
-    hook = hooks / 'prepare-commit-msg'  # one --no-verify does not skip
+    (hook := Path(tmp) / 'hooks/prepare-commit-msg').parent.mkdir()  # --no-verify runs it too
     hook.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8', newline='\n')
     hook.chmod(0o755)  # a runner's identity, signing, hooks and info-less template:
     ambient = {'user.name': '', 'user.email': '', 'commit.gpgsign': 'true',
-               'core.hooksPath': str(hooks), 'init.templateDir': str(hooks)}
+               'core.hooksPath': str(hook.parent), 'init.templateDir': str(hook.parent)}
     env = {f'GIT_CONFIG_{kind}_{i}': value for i, pair in enumerate(ambient.items())
            for kind, value in zip(('KEY', 'VALUE'), pair)} | {'GIT_CONFIG_COUNT': '5'}
     result = _run_step(tmp, CANARY_STEP, tmp, runner, CANARY_STUB, **env)
@@ -303,6 +301,8 @@ def test_the_history_canaries_are_scanned_as_the_history_step_scans(tmp):
     token = (Path(tmp) / 'canary.1').read_bytes()  # read raw by one scan, decoded by the next
     assert _git(canary, 'show', 'HEAD:.gitattributes') == 'payload.txt binary\n'
     assert [(Path(tmp) / f'log.{k}').read_bytes().count(token.strip()) for k in (3, 4)] == [1, 1]
+    uncached = '-c diff.secret-scan-utf16.cachetextconv= log -p --branches -- utf16.txt'.split()
+    assert token.decode().strip() in _git(f'{canary}-utf16', *uncached)
     (canary / '.git/info/attributes').unlink()
     assert 'Binary files' in _git(canary, 'log', '-p'), 'git reads the blob as binary unforced'
     result = _run_step(tmp, CANARY_STEP, tmp, Path(tempfile.mkdtemp(dir=tmp)), CANARY_STUB,
@@ -313,10 +313,10 @@ def test_the_history_canaries_are_scanned_as_the_history_step_scans(tmp):
 NEEDLE_STUB = (  # gitleaks: a finding where its text holds the needle; git's error logged
     '#!/usr/bin/env bash\nfor a; do case $a in --log-opts=*) o=${a#*=} ;; esac\n'
     '  case $p in --report-path) r=$a ;; --source) s=$a ;; esac; p=$a; done; echo [] > "$r"\n'
-    'if [ "$1" = dir ]; then grep -rqa needle -- "${@: -1}"; else\n'
-    '  git -C "${s:-.}" log -p -U0 $o 2> "$r.err" | grep -qa needle\n  f=$?\n'
-    '  { echo "$SECRET_SCAN_STUB_LOST"; cat "$r.err"; } | sed "/./s/^/ERR [git] /" >&2\n'
-    '  [ $f = 0 ]; fi\n[ $? != 0 ] || { echo [1] > "$r"; exit 1; }\n')
+    'if [ "$1" = dir ]; then grep -rqa needle -- "${@: -1}"; else git -C "${s:-.}" '
+    'log -p -U0 $o 2> "$r.err" | grep -qa needle\n  f=$?; { echo "$SECRET_SCAN_STUB_LOST"; '
+    'cat "$r.err"; } | sed "/./s/^/ERR [git] /" >&2; [ $f = 0 ]; fi\n'
+    '[ $? != 0 ] || { echo [1] > "$r"; exit 1; }\n')
 
 
 @pytest.mark.parametrize('codec, bom', [  # U+0100: NULs on both sides; U+0D0A: a CR LF pair

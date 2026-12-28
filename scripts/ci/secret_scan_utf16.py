@@ -58,7 +58,7 @@ def _blobs():
         with subprocess.Popen(['git', 'cat-file', '--batch'], stdin=names,
                               stdout=subprocess.PIPE) as batch:
             assert batch.stdout is not None
-            for _ in blobs:  # an unreadable object has no size, so raises
+            for _ in blobs:  # an unreadable one has no size: raises
                 blob, _, size = batch.stdout.readline().split()
                 yield blob, decoded(batch.stdout.read(int(size) + 1)[:-1])
 
@@ -109,8 +109,7 @@ def history(scratch):
                 found + 1 if text else 1, blob[:2], blob[2:4], blob[4:]))
         cache.stdin.write(b'commit %b\ncommitter s <s> 0 +0000\ndata <<EOF\n%b\nEOF\n%b' % (
             NOTES.encode(), command.encode(), b''.join(notes)))
-    if cache.returncode:
-        raise SystemExit('git fast-import could not write the decoded text')
+    subprocess.CompletedProcess(cache.args, cache.returncode).check_returncode()
     if found:
         print(f'--exclude={NOTES}')  # no commit of the history
 

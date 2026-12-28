@@ -3,7 +3,6 @@
   "cells": {
     "macos-latest / Python 3.14": {
       "tests/test_ci_secrets.py": [
-        8.83,
         11.45,
         20.41,
         35.13,
@@ -12,7 +11,8 @@
         35.67,
         38.79,
         42.59,
-        37.63
+        37.63,
+        50.39
       ],
       "tests/test_conftest.py": [
         7.24,
@@ -26,7 +26,6 @@
     },
     "macos-latest / Python 3.15": {
       "tests/test_ci_secrets.py": [
-        7.42,
         13.2,
         18.88,
         28.08,
@@ -35,7 +34,8 @@
         35.12,
         38.59,
         43.8,
-        35.36
+        35.36,
+        50.68
       ],
       "tests/test_conftest.py": [
         12.51,
@@ -110,7 +110,6 @@
     },
     "windows-latest / Python 3.15": {
       "tests/test_ci_secrets.py": [
-        6.68,
         4.44,
         30.92,
         46.3,
@@ -119,7 +118,8 @@
         89.85,
         104.77,
         97.06,
-        126.31
+        126.31,
+        126.35
       ],
       "tests/test_conftest.py": [
         13.0,

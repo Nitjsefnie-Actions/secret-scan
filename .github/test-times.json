@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "cells": {
-    "macos-latest / Python 3.14": {
+    "macos-latest-py3.14": {
       "tests/test_ci_secrets.py": [
         20.41,
         35.13,
@@ -24,7 +24,7 @@
         10.96
       ]
     },
-    "macos-latest / Python 3.15": {
+    "macos-latest-py3.15": {
       "tests/test_ci_secrets.py": [
         18.88,
         28.08,
@@ -46,7 +46,7 @@
         11.47
       ]
     },
-    "ubuntu-latest / Python 3.14": {
+    "ubuntu-latest-py3.14": {
       "tests/test_ci_secrets.py": [
         1.38,
         5.62,
@@ -65,7 +65,7 @@
         11.54
       ]
     },
-    "ubuntu-latest / Python 3.15": {
+    "ubuntu-latest-py3.15": {
       "tests/test_ci_secrets.py": [
         1.54,
         2.8,
@@ -87,7 +87,7 @@
         7.25
       ]
     },
-    "windows-latest / Python 3.14": {
+    "windows-latest-py3.14": {
       "tests/test_ci_secrets.py": [
         39.73,
         53.17,
@@ -108,7 +108,7 @@
         10.18
       ]
     },
-    "windows-latest / Python 3.15": {
+    "windows-latest-py3.15": {
       "tests/test_ci_secrets.py": [
         4.44,
         30.92,

@@ -38,10 +38,13 @@ the same commit. A commit by the Actions bot, pushed to `main`, that rewrites
 only `.github/test-times.json` does not count, because the freshness step in
 `secrets.yml` lists it under `bot-paths`.
 
-The coverage report uses the `ubuntu-latest / Python 3.15` cell. When
+The commit-scope and freshness steps run in the `gitleaks` job of
+`secrets.yml`: it is already a required context, and its checkout holds the
+full history.
+
+The coverage report uses the `ubuntu-latest-py3.15` cell. When
 changing the label or the measured Python version, update the cell in
-`.github/ci-thresholds.json` (its `note` spells the label too),
-`.github/workflows/tests.yml` and
+`.github/ci-thresholds.json`, `.github/workflows/tests.yml` and
 `.github/workflows/test-ratchet-comment.yml` together. A new Python version also
 goes in the `python` list of the test matrix in `tests.yml`. The label also keys
 the run times in `.github/test-times.json`. Renaming it without moving the

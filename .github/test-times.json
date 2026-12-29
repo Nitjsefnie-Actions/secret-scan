@@ -48,7 +48,6 @@
     },
     "ubuntu-latest-py3.14": {
       "tests/test_ci_secrets.py": [
-        1.38,
         5.62,
         7.32,
         17.01,
@@ -57,7 +56,8 @@
         17.93,
         23.75,
         26.83,
-        25.08
+        25.08,
+        25.0
       ],
       "tests/test_conftest.py": [
         6.08,

@@ -133,11 +133,10 @@ def test_secrets_scans_full_history_from_a_trusted_config(tmp):
 def test_the_scan_steps_clear_the_judged_exemptions_and_report(tmp, step, leak, state):
     repo, outside = Path(tmp) / 'repo', Path(tmp) / 'outside'
     _git(tmp, 'init', '-q', '-b', 'main', *['--template='] * (state == 'no info'), str(repo))
-    entries = ('-dash.txt', '.hidden', 'a.txt', 'sub', 'z.txt')
     judged = ('.gitleaksignore', 'sub/.gitleaksignore', '.git/info/attributes')  # one state
     planted = [f'{name}/kept' for name in judged] if state == 'dir' else judged if state in (
         'tracked', 'file', 'lost', 'refused') else ()
-    for name in (*entries[:3], 'sub/x', entries[4], '../outside/.gitleaksignore', *planted):
+    for name in ('a.txt', 'sub/x', '../outside/.gitleaksignore', *planted):
         (repo / name).parent.mkdir(exist_ok=True)
         (repo / name).write_text('x\n', encoding='utf-8', newline='\n')
     targets = {'link': outside / '.gitleaksignore', 'dangling': outside / 'missing'}
@@ -162,20 +161,20 @@ def test_the_scan_steps_clear_the_judged_exemptions_and_report(tmp, step, leak, 
     for directory in (copy_dir, report, record):
         directory.mkdir(parents=True)
     # The stub records each call and reports as gitleaks does; a leaking run finds a leak in
-    # history and a.txt, lost loses the aside, refused fails renaming attributes or sub's file.
+    # history or the tree, lost loses the aside, refused fails renaming attributes or .git.
     gitleaks = (
         '#!/usr/bin/env bash\n'
         '{ printf "%s\\t" "$@"; echo; } >> "$SECRET_SCAN_STUB_RECORD/argv"\n'
         'cat .git/info/attributes > "$SECRET_SCAN_STUB_RECORD/attributes"\n'
-        'for f in .gitleaksignore "${@: -1}/.gitleaksignore"; do if [ -e "$f" ] || [ -L "$f" ]; '
+        'for f in .gitleaksignore "${@: -1}/.git"; do if [ -e "$f" ] || [ -L "$f" ]; '
         'then echo present; else echo absent; fi; done >> "$SECRET_SCAN_STUB_RECORD/ignore"\n'
         '[ "$SECRET_SCAN_STUB_STATE" != lost ] || rm -rf "$RUNNER_TEMP"/secret-scan-aside.*/*\n'
         'for a; do [ "$prev" = --report-path ] && report=$a; prev=$a; done\n'
-        'case "$SECRET_SCAN_STUB_LEAK $1 ${@: -1}" in True\\ detect*) leak=history ;;'
-        ' True*\\ a.txt) leak=a.txt ;; *) leak= ;; esac\n'
+        'case "$SECRET_SCAN_STUB_LEAK $1" in True\\ detect) leak=history ;;'
+        ' True*) leak=a.txt ;; *) leak= ;; esac\n'
         'if [ -z "$leak" ]; then echo [] > "$report"; exit 0; fi\n'
         'echo "[{\\"File\\": \\"$leak\\"}]" > "$report"; exit 3\n')
-    refuse = ('mv() { case "$2" in .git/info/attributes | sub/.gitleaksignore) return 1 ;; esac\n'
+    refuse = ('mv() { case "$2" in .git/info/attributes | .git) return 1 ;; esac\n'
               'command mv "$@"; }\n') * (state == 'refused')
     result = _run_step(tmp, step, repo, runner, gitleaks, refuse, SECRET_SCAN_STUB_LEAK=str(leak),
                        SECRET_SCAN_STUB_RECORD=str(record), SECRET_SCAN_STUB_STATE=state)
@@ -192,7 +191,7 @@ def test_the_scan_steps_clear_the_judged_exemptions_and_report(tmp, step, leak, 
     calls = [line.split('\t')[:-1]
              for line in (record / 'argv').read_text(encoding='utf-8').splitlines()]
     assert (record / 'ignore').read_text(encoding='utf-8').split() == ['absent'] * 2 * len(calls), (
-        'no judged .gitleaksignore is left where gitleaks reads one')
+        'no judged .gitleaksignore is left where gitleaks reads one, nor .git in a scanned tree')
     command = 'detect' if step == HISTORY_STEP else 'dir'
     for argv in calls:
         assert argv[:4] == [command, '--verbose', '--redact', '--ignore-gitleaks-allow'], argv
@@ -207,38 +206,30 @@ def test_the_scan_steps_clear_the_judged_exemptions_and_report(tmp, step, leak, 
         assert json.loads((report / 'history.json').read_text(encoding='utf-8')) == (
             [{'File': 'history'}] if leak else [])
         return
-    # Every checked-out entry is scanned, after a leak too, but never git's own
-    # metadata; `--` keeps a leading dash a path.
-    assert sorted(argv[12:] for argv in calls) == [['--', name] for name in sorted(entries)], calls
-    assert all(argv[8:11] == ['--report-format', 'json', '--report-path'] for argv in calls)
-    parts = {Path(argv[11]) for argv in calls}
-    assert len(parts) == len(calls), 'no entry overwrites another report'
-    assert not any(repo in part.parents or part.parent == report for part in parts), (
-        'a part report is neither scanned as the tree nor uploaded beside the merged one')
+    argv, = calls  # one start for the whole tree: each loads every rule again
+    assert argv[8:11] == ['--report-format', 'json', '--report-path'] and argv[12:] == ['.'], argv
+    assert Path(argv[11]) == report / 'tree.json', argv
     assert json.loads((report / 'tree.json').read_text(encoding='utf-8')) == (
         [{'File': 'a.txt'}] if leak else [])
 
 
-def test_a_tree_with_nothing_to_scan_reports_no_findings(tmp):
+def test_a_tree_step_that_stops_midway_puts_the_checkout_back(tmp):
     repo, runner = Path(tmp) / 'repo', Path(tmp) / 'runner-temp'
-    subprocess.run(['git', 'init', '-q', str(repo)], check=True, capture_output=True)
+    _git(tmp, 'init', '-q', str(repo))
     (repo / '.gitleaksignore').write_text('kept\n', encoding='utf-8', newline='\n')
-    (runner / 'secret-scan-report').mkdir(parents=True)
-    result = _run_step(tmp, TREE_STEP, repo, runner,
-                       '#!/usr/bin/env bash\necho "$@" >> "$RUNNER_TEMP/calls"\n')
-    assert result.returncode == 0 and not (runner / 'calls').exists(), result.stderr
-    assert json.loads((runner / 'secret-scan-report/tree.json').read_text(encoding='utf-8')) == []
-    # A second run fails before any scan, its part-report directory taken, and puts it back.
-    result = _run_step(tmp, TREE_STEP, repo, runner)
+    (runner / 'secret-scan-utf16-tree').mkdir(parents=True)  # the mirror's place is taken
+    result = _run_step(tmp, TREE_STEP, repo, runner, '#!/usr/bin/env bash\n')
     assert result.returncode == 1 and (repo / '.gitleaksignore').read_bytes() == b'kept\n'
+    assert _git(repo, 'status', '--porcelain') == '?? .gitleaksignore\n', 'git reads it again'
 
 
 # Records each scan, numbered; the history scan reads `git log -p` as gitleaks does and finds
 # the token only if it is there. The scan SECRET_SCAN_STUB_SCAN names answers as the test sets.
 CANARY_STUB = (
-    '#!/usr/bin/env bash\nk=$(($(cat count 2> /dev/null || echo 0) + 1)); echo $k > count\n'
+    '#!/usr/bin/env bash\nif [ "$1" = dir ]; then canary=$PWD/${@: -1}/canary.env; fi\n'
+    'cd "$RUNNER_TEMP/.."; k=$(($(cat count 2> /dev/null || echo 0) + 1)); echo $k > count\n'
     'printf "%s\\n" "$@" > "argv.$k"\n'
-    'if [ "$1" = dir ]; then cat "${@: -1}/canary.env" > "canary.$k"; else\n'
+    'if [ "$1" = dir ]; then cat "$canary" > "canary.$k"; else\n'
     '  for a; do case $a in --log-opts=*) opts=${a#*=} ;; esac; done\n'
     '  if ! git -C "${@: -1}" log -p -U0 $opts > "log.$k" 2> "err.$k"; then  # as gitleaks does\n'
     '    [ -n "$SECRET_SCAN_STUB_QUIET" ] || sed "s/^/ERR [git] /" "err.$k"; exit 0; fi; fi\n'
@@ -267,7 +258,7 @@ def test_the_canary_step_passes_only_on_a_reported_finding(tmp, scan, output, st
     argv = (Path(tmp) / 'argv.1').read_text(encoding='utf-8').splitlines()
     assert argv[:5] == ['dir', '--verbose', '--redact', '--ignore-gitleaks-allow', '--config']
     assert Path(argv[5]) == trusted / '.gitleaks.toml' and argv[6] == '--gitleaks-ignore-path'
-    assert Path(argv[7]) == trusted and Path(argv[8]) == runner / 'gitleaks-canary', argv
+    assert Path(argv[7]) == trusted and argv[8] == '.', 'scanned from inside, as the tree is'
     assert len(argv) == 9, 'the canary writes no report over the real scans\' reports'
     canary = (Path(tmp) / 'canary.1').read_text(encoding='utf-8')
     # gitleaks 8.30.1's slack-bot-token rule, which the default rules carry.

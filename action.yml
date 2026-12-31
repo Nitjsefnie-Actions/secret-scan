@@ -178,33 +178,27 @@ runs:
         }
         trap put_back EXIT
         set_aside .gitleaksignore
-        shopt -s nullglob
-        GLOBIGNORE=.git
-        parts="$RUNNER_TEMP/gitleaks-tree-reports"
-        mkdir "$parts"
-        found=0 n=0
-        scan_entries() {
-          for entry in *; do
-            # gitleaks reads <source>/.gitleaksignore too; a link could lead outside.
-            [ -L "$entry" ] && continue
-            if [ -d "$entry" ]; then set_aside "$entry/.gitleaksignore"; fi
-            n=$((n + 1))
-            if ! "$RUNNER_TEMP/gitleaks" dir --verbose --redact --ignore-gitleaks-allow \
-              --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
-              --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
-              --report-format json --report-path "$parts/$1$n.json" -- "$entry"; then found=1; fi
-          done
+        # gitleaks passes links over, but reads .git.
+        set_aside .git
+        scan() {
+          "$RUNNER_TEMP/gitleaks" dir --verbose --redact --ignore-gitleaks-allow \
+            --config "$RUNNER_TEMP/gitleaks-trusted/.gitleaks.toml" \
+            --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-trusted" \
+            --report-format json --report-path "$1" .
         }
-        scan_entries ''
+        report="$RUNNER_TEMP/secret-scan-report/tree.json"
+        if scan "$report"; then found=0; else found=1; fi
         # No rule matches UTF-16's raw bytes: its files are scanned again, decoded, at their
-        # own paths in a mirror, once every judged ignore list is aside.
+        # own paths in a mirror.
         mirror="$RUNNER_TEMP/secret-scan-utf16-tree"
         python3 -I "$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_utf16.py" tree . "$mirror"
-        if ! (cd "$mirror" && scan_entries utf16- && exit "$found"); then found=1; fi
-        python3 -I -c 'import json, sys
-        json.dump([f for p in sys.argv[2:] for f in json.load(open(p, encoding="utf-8"))],
-                  open(sys.argv[1], "w", encoding="utf-8"), indent=1)' \
-          "$RUNNER_TEMP/secret-scan-report/tree.json" "$parts"/*.json
+        if [ -n "$(ls -A "$mirror")" ]; then
+          utf16="$RUNNER_TEMP/secret-scan-utf16-tree.json"
+          if ! (cd "$mirror" && scan "$utf16"); then found=1; fi
+          python3 -I -c 'import json, sys
+        found = [f for p in sys.argv[1:] for f in json.load(open(p, encoding="utf-8"))]
+        json.dump(found, open(sys.argv[1], "w", encoding="utf-8"), indent=1)' "$report" "$utf16"
+        fi
         exit "$found"
 
     - name: Prove the scanner flags a planted canary
@@ -229,14 +223,17 @@ runs:
         canary="$RUNNER_TEMP/gitleaks-canary"
         mkdir "$canary"
         printf '%s\n' "$token" > "$canary/canary.env"
-        require_finding 'planted canary' 'the rules detect nothing' dir "$canary"
+        # From inside, as the tree step scans.
+        (cd "$canary" && require_finding 'planted canary' \
+          'the rules detect nothing, or an allowlisted path matches the tree itself, .' dir .)
         # As UTF-16 text, decoded as the tree step decodes it.
         utf16="$RUNNER_TEMP/gitleaks-canary-utf16"
         mkdir "$utf16"
         printf '%s\n' "$token" | iconv -f UTF-8 -t UTF-16LE > "$utf16/canary.env"
         decode="$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_utf16.py"
         python3 -I "$decode" tree "$utf16" "$utf16-decoded"
-        require_finding 'UTF-16 canary' 'the tree scan reads no UTF-16 text' dir "$utf16-decoded"
+        (cd "$utf16-decoded" &&
+          require_finding 'UTF-16 canary' 'the tree scan reads no UTF-16 text' dir .)
         # Committed where git reads it as binary, and as UTF-16 text, each scanned as the
         # history step scans it but unreported.
         repo="$RUNNER_TEMP/gitleaks-canary-history"

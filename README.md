@@ -30,7 +30,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: Nitjsefnie-Actions/secret-scan@8d54261ed1a257d5619fb1c9f42428daf32c22bd # v1.3.3
+      - uses: Nitjsefnie-Actions/secret-scan@359769d5c5e95c76c4b56ebf258ffee356d01e76 # v1.3.4
 ```
 
 ### First run

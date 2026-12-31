@@ -12,12 +12,42 @@ version comment is documentation, never the pin itself, so do not substitute a
 mutable branch or tag.
 
 ```yaml
+name: secrets
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: Nitjsefnie-Actions/secret-scan@8d54261ed1a257d5619fb1c9f42428daf32c22bd # v1.3.3
 ```
+
+### First run
+
+The scan reads the whole history, so its first run can fail on a secret that
+left the tree long ago. Before making the check required:
+
+1. Rotate the secret, and remove it from the tree if it is still there.
+2. Copy the value of each finding's `Fingerprint:` line from the log into a
+   `.gitleaksignore` at the repository root, one per line.
+3. Merge the pull request that adds the file. It stays red by design, as does
+   the push of its merge: the list is read from the commit a change is judged
+   against, so that no change can exempt its own finding.
+
+From the next change on the listed findings are ignored, and the check can be
+made required. Where it already is, merging that one pull request takes a
+bypass.
 
 ## What it checks
 

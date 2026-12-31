@@ -75,7 +75,7 @@ runs:
           printf '[extend]\nuseDefault = true\n' > "$dir/.gitleaks.toml"
         fi
         if ! read_trusted .gitleaksignore > "$dir/.gitleaksignore"; then
-          echo "no .gitleaksignore at trusted commit '$trusted': nothing ignored"
+          echo "no .gitleaksignore at trusted commit '$trusted': nothing ignored; one this change adds counts from the next change on"
         fi
         python3 -I "$SECRET_SCAN_ACTION_PATH/scripts/ci/secret_scan_config.py" \
           "$RUNNER_TEMP/gitleaks-default.toml" "$RUNNER_TEMP/gitleaks-default-stripped.toml" \
